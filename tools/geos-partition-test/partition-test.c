@@ -14,6 +14,16 @@ unsigned char gp_read(void);
 
 static unsigned char reference[255][19];
 static unsigned char header[256];
+static unsigned char snapshot[256], guard[256];
+static unsigned long recovered, repeated, retry_errors;
+static unsigned char memory_fault;
+#define EVENT_COUNT 8
+struct event {
+    unsigned long read;
+    unsigned char offset, expected, actual;
+};
+static struct event events[EVENT_COUNT];
+static unsigned char event_count;
 static unsigned long passes, reads, errors, bad_reads, bad_bytes, low_bits;
 static unsigned char first_saved, first_slot, first_offset, first_old, first_new;
 static char display_name[17], line[64];
@@ -137,6 +147,8 @@ static void table_test(void)
 static void header_test(void)
 {
     unsigned char e;
+    unsigned i;
+    unsigned long previous_bad;
     row(25, "Current volume: GEOS driver (GetDirHead)");
     row(41, "256 header bytes compared each read.");
     e = GetDirHead();
@@ -147,11 +159,18 @@ static void header_test(void)
         return;
     }
     memcpy(header, HEADER_BUFFER, 256);
+    memcpy(guard, header, 256);
     name_text(header + OFF_DISK_NAME);
     sprintf(line, "Volume: %s", display_name);
     row(57, line);
     while (!kbhit()) {
+        if (memcmp(header, guard, 256)) {
+            memory_fault = 1;
+            row(121, "Reference RAM changed. Stopped.");
+            break;
+        }
         e = GetDirHead();
+        memcpy(snapshot, HEADER_BUFFER, 256);
         ++reads;
         if (e) {
             ++errors;
@@ -159,13 +178,50 @@ static void header_test(void)
             row(121, line);
             break;
         }
-        compare(header, HEADER_BUFFER, 256, gp_part);
+        previous_bad = bad_reads;
+        compare(header, snapshot, 256, gp_part);
+        if (bad_reads != previous_bad) {
+            for (i = 0; i < 256 && event_count < EVENT_COUNT; ++i) {
+                if (header[i] != snapshot[i]) {
+                    events[event_count].read = reads;
+                    events[event_count].offset = (unsigned char)i;
+                    events[event_count].expected = header[i];
+                    events[event_count].actual = snapshot[i];
+                    ++event_count;
+                }
+            }
+            e = GetDirHead(); /* Separate retry; excluded from main counts. */
+            if (e) ++retry_errors;
+            else if (!memcmp(header, HEADER_BUFFER, 256)) ++recovered;
+            else ++repeated;
+            sprintf(line, "Retry OK: %lu Bad: %lu I/O: %lu",
+                    recovered, repeated, retry_errors);
+            row(121, line);
+        }
         ++passes;
         counters();
     }
     /* Do not leave a subsequently damaged header in the OS buffer. */
     memcpy(HEADER_BUFFER, header, 256);
     counters();
+}
+
+static void show_events(void)
+{
+    unsigned char i;
+    clrscr();
+    row(12, "H failures - first 8 changed bytes");
+    row(28, "Read number / offset / expected > received");
+    for (i = 0; i < event_count; ++i) {
+        sprintf(line, "%lu / %u / $%02X > $%02X", events[i].read,
+                events[i].offset, events[i].expected, events[i].actual);
+        row(44 + i * 14, line);
+    }
+    sprintf(line, "Retry OK: %lu Bad: %lu I/O: %lu",
+            recovered, repeated, retry_errors);
+    row(163, line);
+    row(179, memory_fault ? "Reference RAM CHANGED" : "Reference RAM guard: no change detected");
+    row(195, "Photograph this page; RETURN exits.");
 }
 
 int main(void)
@@ -178,7 +234,7 @@ int main(void)
     }
     gp_device = curDrive;
     clrscr();
-    row(12, "PiCMD partition read test 1.0");
+    row(12, "PiCMD partition read test 1.1");
     sprintf(line, "Target: launch drive, device %u", gp_device);
     row(36, line);
     row(60, "Copy this application onto the CMD HD");
@@ -206,7 +262,14 @@ int main(void)
     else header_test();
     while (kbhit()) cgetc();
     row(165, "STOPPED - photograph these results.");
-    row(181, "Press RETURN to return to the desktop.");
+    if (event_count || memory_fault)
+        row(181, "RETURN shows failure details.");
+    else
+        row(181, "Press RETURN to return to the desktop.");
     while (cgetc() != 13) { }
+    if (event_count || memory_fault) {
+        show_events();
+        while (cgetc() != 13) { }
+    }
     return 0;
 }

@@ -1,4 +1,4 @@
-HEADER APPLICATION "Partition Test" "Partition Test" "V1.0" {
+HEADER APPLICATION "Partition Test" "Partition Test" "V1.1" {
 dostype USR
 author "PiCMD contributors"
 info "Read-only partition name and GEOS volume header stress test. Any key stops."

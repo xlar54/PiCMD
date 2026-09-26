@@ -72,7 +72,7 @@ print("PASS: CVT length/block metadata; 11 simulated serial transactions, includ
 print("binary NULs, final-byte EOI, 64-byte bound, failures, and I/O cleanup.")
 
 
-def application(mode):
+def application(mode, observed=False, retry='clean'):
     """Run the actual C application with mock GEOS entry points and disk data."""
     cpu = MPU(pc=start)
     cpu.memory[start:start + len(data) - 508] = data[508:]
@@ -80,9 +80,10 @@ def application(mode):
     messages = []
     header_reads = 0
     table_reads = 0
-    keys = iter((ord(mode), ord('s'), 13))
+    keys = iter((ord(mode), ord('s'), 13, 13))
     base = bytearray(256)
     base[144:160] = b"GEOS TEST       "
+    base[173:189] = b"GEOS format V1.1"
     for _ in range(20000000):
         pc = cpu.pc
         if pc == 0xC22C:
@@ -104,11 +105,14 @@ def application(mode):
         elif pc == 0xC247:
             header_reads += 1
             cpu.memory[0x8200:0x8300] = base
-            if header_reads == 2:
-                cpu.memory[0x8291] |= 3  # E -> G, PR #19 signature
-            if header_reads == 3:
+            if header_reads == 2 or (header_reads == 3 and retry == 'bad'):
+                if observed:
+                    cpu.memory[0x82B2] = 0xA6  # actual hardware observation
+                else:
+                    cpu.memory[0x8291] |= 3  # E -> G, PR #19 signature
+            if header_reads == 4:
                 cpu.memory[0x39] = 0x80  # stop after two counted reads
-            cpu.x = 0
+            cpu.x = 0x23 if header_reads == 3 and retry == 'error' else 0
         elif pc == 0xC2A7:
             cpu.a, cpu.x = next(keys), 0
             cpu.memory[0x39] = 0
@@ -144,14 +148,26 @@ def application(mode):
     assert ('Passes: 2   Reads: 2' if mode == 'h' else
             'Passes: 1   Reads: 266') in messages, messages[-15:]
     assert 'I/O errors: 0   Changed reads: 1' in messages
-    assert 'Changed bytes: 1   OR $03: 1' in messages
-    assert ('First: part 10 offset 145: $45 > $47' if mode == 'h' else
+    assert ('Changed bytes: 1   OR $03: 0' if observed else
+            'Changed bytes: 1   OR $03: 1') in messages
+    expected = ('First: part 10 offset 178: $66 > $A6' if observed else
+                'First: part 10 offset 145: $45 > $47')
+    assert (expected if mode == 'h' else
             'First: part 10 offset 4: $45 > $47') in messages
     if mode == 'h':
         assert bytes(cpu.memory[0x8200:0x8300]) == base
-    print(f'PASS: compiled {mode.upper()} mode detects E->G, counts reads, stops on a key,')
+        result = {'clean': 'Retry OK: 1 Bad: 0 I/O: 0',
+                  'bad': 'Retry OK: 0 Bad: 1 I/O: 0',
+                  'error': 'Retry OK: 0 Bad: 0 I/O: 1'}[retry]
+        assert result in messages
+        assert ('1 / 178 / $66 > $A6' if observed else '1 / 145 / $45 > $47') in messages
+        assert 'Reference RAM guard: no change detected' in messages
+    print(f'PASS: compiled {mode.upper()} mode detects injected corruption, counts reads, stops on a key,')
     print('preserves the first mismatch, and exits to desktop.')
 
 
 application('h')
+application('h', observed=True)
+application('h', observed=True, retry='bad')
+application('h', observed=True, retry='error')
 application('t')

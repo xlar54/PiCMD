@@ -12,6 +12,8 @@ or write disk data. The startup screen shows the device number.
 Press **T** for all partition names, or **H** for the current volume header.
 Press any key during a test to stop after the current disk operation returns.
 Results stay on screen until you press **RETURN** to exit to the desktop.
+In version 1.1, an H run with failures shows a second page on RETURN. Photograph
+both pages; another RETURN exits.
 
 ## What each mode measures
 
@@ -30,6 +32,13 @@ Results stay on screen until you press **RETURN** to exit to the desktop.
 
 Both modes compare raw bytes before converting names for display. They retain
 the first differing partition, byte offset, and expected/received values.
+Version 1.1 also saves the first eight differing H bytes with their read numbers,
+copies each header to application RAM before comparison, checks a duplicate of
+the reference for changes, and immediately retries each mismatched H read.
+`Retry OK` means the retry matched the reference, `Bad` means it still differed,
+and `I/O` means the retry failed. Retry calls are separate from the main read and
+error counters. The RAM guard can detect changes to one reference copy; it does
+not rule out every possible memory fault. H continues after a recovered mismatch.
 `Changed reads` counts transfers with at least one difference; `Changed bytes`
 counts all differing bytes across those transfers. `OR $03` counts differences
 where the received byte equals the reference byte with both low bits set, as in
@@ -58,6 +67,9 @@ reference header in GEOS RAM on exit; it never writes that buffer to disk.
 PR #19 also used a full GDOS64 installation onto a fresh native partition.
 That read/write workload is a separate follow-up test; passing these read-only
 loops is not equivalent to passing installation or proving corruption absent.
+For the September 26 investigation, use version 1.1 and stop after a few changed
+reads to capture both result pages. See `INVESTIGATION.md` for the existing
+evidence; repeating T is not necessary to reproduce the H-only symptom.
 
 ## Build and software checks
 
