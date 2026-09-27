@@ -40,6 +40,10 @@ extern "C"
 #include "diskio.h"
 #include "emmc.h"
 #include "picmdhd.h"
+#include "looptiming.h"
+#if PICMD_LOOP_DIAGNOSTICS && !defined(RPI3)
+#error PICMD_LOOP_DIAGNOSTICS currently supports the Pi 3 timer path only
+#endif
 #include "scsi.h"
 #include "screen.h"
 #include "filebrowser.h"
@@ -978,6 +982,10 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 
 	IEC_Bus::LetSRQBePulledHigh();
 
+#if PICMD_LOOP_DIAGNOSTICS
+	cmdLoopTiming.Reset();
+#endif
+
 
 #if defined(RPI2)
 	asm volatile ("mrc p15,0,%0,c9,c13,0" : "=r" (ctBefore));
@@ -987,6 +995,10 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 
 	while (exitReason == EXIT_UNKNOWN)
 	{
+#if PICMD_LOOP_DIAGNOSTICS
+		const u16 timingPC = piCMDHD.m65c02.GetPC();
+		bool timingHousekeeping = false;
+#endif
 		IEC_Bus::ReadEmulationModeCMDHD();
 
 		// The CMD HD's 65C02 runs at 2MHz; two CPU cycles per 1MHz loop.
@@ -1004,6 +1016,9 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 		// Button debounce uses real timestamps; only the virtual holds use cycles.
 		if ((++slowTick & (SLOW_TICK_EVERY - 1)) == 0)
 		{
+#if PICMD_LOOP_DIAGNOSTICS
+			timingHousekeeping = true;
+#endif
 			piCMDHD.SlowTick(SLOW_TICK_EVERY * 2);
 			IEC_Bus::OutputLED = piCMDHD.IsActivityLEDOn();
 #if defined(RPI3)
@@ -1154,6 +1169,9 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 				//DEBUG_LOG("!");
 			}
 		} while (ctAfter == ctBefore);
+#endif
+#if PICMD_LOOP_DIAGNOSTICS
+		cmdLoopTiming.Observe(ctBefore, ctAfter, timingHousekeeping, timingPC);
 #endif
 		ctBefore = ctAfter;
 	}

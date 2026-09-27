@@ -69,5 +69,44 @@ would support a transient problem. The RAM guard or a persistent retry failure
 would require different investigation. None of these observations alone proves
 which hardware component is responsible.
 
-The SD card was not present during preparation of version 1.1; the new CVT has
-not been installed on the card. The existing version 1.0 remains there.
+Version 1.1 was subsequently installed in WHEELS64 (partition 10), as both
+`Partition Test` and `PTEST.CVT`, with a partition backup and full read-back
+verification. Firmware SHA-256 remained
+`ABF84078017658F1CFB085C744F99920B6F7AD11C652435480A941060F2E40E4`.
+Before installation, all 819,200 bytes of the returned WHEELS64 partition
+matched the version-1.0 post-installation snapshot. Thus no persistent change
+to this partition was found after the reported test runs. This does not isolate
+the cause of the transient H discrepancies.
+
+## Port-read result and loop diagnostics
+
+The port-read variant (kernel SHA-256
+`1ACEE8D9C54D2E31A660DC29EFFDFEBFE6FD2E11E3E48B5DED4775C81CCEFF25`)
+also failed: read 492, normalized-header offset 145, $68->$A8; the immediate
+retry matched and the reference guard was unchanged. Offset 145 is the `h`
+in `wheels64`. This does not establish comparative error rates, because total
+run lengths and repetitions are insufficient.
+
+The next build adds `PICMD_LOOP_DIAGNOSTICS=1`, preserving the port-read and
+EMMC diagnostic switches. The production default remains zero. It reuses the
+existing Pi 3 pacing timestamps, counts loops longer than one microsecond, and
+separates iterations that execute the 256-iteration housekeeping tick. It also
+counts the subset whose starting PC is $0372-$039F, the known sender window.
+Statistics reset when the emulation loop starts. Guest resets do not clear
+them; iterations that exit early to reset are not counted.
+
+At eject, existing opt-in `CMDHDEjectLog=1` adds `LOOP` and `PC0372_039F` lines
+to `PICMD-EJECT.LOG`. `house=0` is an ordinary iteration; `house=1` includes
+housekeeping. Each line reports loops, over_1us, max_us and the starting PC of
+the maximum-duration loop. Read the log after stopping H and ejecting the image
+with the existing button/keyboard procedure. No log writes occur in the timing
+loop. A new eject overwrites the old report, as before.
+
+Limitations: these counters add work, so the measured failure rate is not a
+passive baseline. Timer resolution is one microsecond, and statistics work
+after a sample contributes to the next measured interval. The address subset
+is a heuristic, not verification of the code currently loaded at that address.
+A maximum PC locates an iteration, not the exact instruction responsible for
+the delay. This measures gross loop stalls, not the precise physical GPIO
+transition time; a clean report cannot rule out fractional-microsecond jitter
+or electrical effects. It is a diagnostic build, not a claimed timing fix.

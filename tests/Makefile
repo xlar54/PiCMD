@@ -35,7 +35,7 @@ endif
 # Code under test - real emulator sources, no copies.
 UNDER_TEST = $(SRCDIR)/emulation/scsi.cpp $(SRCDIR)/emulation/m6522.cpp $(SRCDIR)/emulation/iec_bus.cpp $(SRCDIR)/options.cpp
 
-TEST_SRCS  = main.cpp harness.cpp \
+TEST_SRCS  = main.cpp harness.cpp test_looptiming.cpp \
              test_scsi_cache.cpp test_scsi_physical_read.cpp test_m6522.cpp test_iec_bus.cpp test_options.cpp test_startupimage.cpp \
              $(SHIMS)/ff.cpp $(SHIMS)/fakeclock.cpp $(SHIMS)/debug.cpp $(SHIMS)/fakegpio.cpp
 

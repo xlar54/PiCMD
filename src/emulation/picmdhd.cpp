@@ -24,6 +24,10 @@
 #include "iec_bus.h"
 #include "debug.h"
 #include "emmc.h"
+#include "looptiming.h"
+#if PICMD_LOOP_DIAGNOSTICS
+LoopTimingStats cmdLoopTiming = {};
+#endif
 
 extern PiCMDHD piCMDHD;
 
@@ -695,6 +699,21 @@ void PiCMDHD::Eject()
 				(unsigned long long)waits.totalMicros, waits.maxMicros, waits.timeouts);
 			if (n > 0 && (unsigned)n < sizeof(line))
 				f_write(&report, line, (UINT)n, &written);
+#endif
+#if PICMD_LOOP_DIAGNOSTICS
+			for (unsigned phase = 0; phase != 2; ++phase) {
+				const LoopTimingBucket& b = cmdLoopTiming.bucket[phase];
+				n = snprintf(line, sizeof(line),
+					"LOOP house=%u loops=%llu over_1us=%llu max_us=%u pc=%04x\r\n",
+					phase, (unsigned long long)b.loops, (unsigned long long)b.overruns,
+					(unsigned)b.maxUs, (unsigned)b.maxPC);
+				if (n > 0 && (unsigned)n < sizeof(line)) f_write(&report, line, (UINT)n, &written);
+				n = snprintf(line, sizeof(line),
+					"PC0372_039F house=%u loops=%llu over_1us=%llu max_us=%u pc=%04x\r\n",
+					phase, (unsigned long long)b.geosLoops, (unsigned long long)b.geosOverruns,
+					(unsigned)b.geosMaxUs, (unsigned)b.geosMaxPC);
+				if (n > 0 && (unsigned)n < sizeof(line)) f_write(&report, line, (UINT)n, &written);
+			}
 #endif
 			f_close(&report);
 		}
