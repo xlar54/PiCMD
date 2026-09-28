@@ -709,7 +709,7 @@ void PiCMDHD::Eject()
 					(unsigned)b.maxUs, (unsigned)b.maxPC);
 				if (n > 0 && (unsigned)n < sizeof(line)) f_write(&report, line, (UINT)n, &written);
 				n = snprintf(line, sizeof(line),
-					"PC0372_039F house=%u loops=%llu over_1us=%llu max_us=%u pc=%04x\r\n",
+					"SENDER_V2 house=%u loops=%llu over_1us=%llu max_us=%u pc=%04x\r\n",
 					phase, (unsigned long long)b.geosLoops, (unsigned long long)b.geosOverruns,
 					(unsigned)b.geosMaxUs, (unsigned)b.geosMaxPC);
 				if (n > 0 && (unsigned)n < sizeof(line)) f_write(&report, line, (UINT)n, &written);

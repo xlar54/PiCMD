@@ -24,6 +24,18 @@ void RunLoopTimingTests()
     CHECK_EQ(s.bucket[0].maxUs, 7);
     CHECK_EQ(s.bucket[0].geosLoops, 1);
     CHECK_EQ(s.bucket[1].geosLoops, 1);
+    TEST_CASE("Wheels sender and its delay are included, neighboring code is not");
+    s.Observe(0, 2, false, 0x056f);
+    s.Observe(2, 5, true, 0x0592);
+    s.Observe(5, 7, false, 0x0647);
+    s.Observe(7, 8, false, 0x0648);
+    s.Observe(8, 10, false, 0x054e);
+    s.Observe(10, 12, true, 0x05a0);
+    CHECK_EQ(s.bucket[0].geosLoops, 4);
+    CHECK_EQ(s.bucket[0].geosOverruns, 2);
+    CHECK_EQ(s.bucket[1].geosLoops, 2);
+    CHECK_EQ(s.bucket[1].geosOverruns, 2);
+    CHECK_EQ(s.bucket[1].geosMaxPC, 0x039c);
     s.Reset();
     CHECK_EQ(s.bucket[0].loops, 0);
     CHECK_EQ(s.bucket[1].geosMaxUs, 0);

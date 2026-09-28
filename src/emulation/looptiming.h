@@ -5,7 +5,7 @@
 #include "picmd_switches.h"
 
 // Timer ticks are microseconds. Unsigned subtraction also handles timer wrap.
-// The address window is a heuristic for the known CMD GEOS sender, not proof
+// The address windows are heuristics for known CMD GEOS/Wheels senders, not proof
 // that the loaded RAM contains that code. No timing behavior is changed here.
 struct LoopTimingBucket {
     uint64_t loops, overruns, geosLoops, geosOverruns;
@@ -21,7 +21,11 @@ struct LoopTimingStats {
         ++b.loops;
         if (elapsed > 1) ++b.overruns;
         if (elapsed > b.maxUs) { b.maxUs = elapsed; b.maxPC = pc; }
-        if (pc >= 0x0372 && pc <= 0x039f) {
+        // Classic CMD support code plus Wheels64's uploaded sender, found
+        // in SYSTEM1. $0647 is the latter's RTS delay subroutine. Include
+        // the next PC ($0648) because GetPC may already have fetched RTS.
+        if ((pc >= 0x0372 && pc <= 0x039f) ||
+            (pc >= 0x054f && pc <= 0x059f) || pc == 0x0647 || pc == 0x0648) {
             ++b.geosLoops;
             if (elapsed > 1) ++b.geosOverruns;
             if (elapsed > b.geosMaxUs) { b.geosMaxUs = elapsed; b.geosMaxPC = pc; }

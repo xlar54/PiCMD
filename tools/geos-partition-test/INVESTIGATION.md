@@ -82,10 +82,12 @@ the cause of the transient H discrepancies.
 
 The port-read variant (kernel SHA-256
 `1ACEE8D9C54D2E31A660DC29EFFDFEBFE6FD2E11E3E48B5DED4775C81CCEFF25`)
-also failed: read 492, normalized-header offset 145, $68->$A8; the immediate
+was installed before a reported failure: read 492, normalized-header offset 145, $68->$A8; the immediate
 retry matched and the reference guard was unchanged. Offset 145 is the `h`
 in `wheels64`. This does not establish comparative error rates, because total
-run lengths and repetitions are insufficient.
+run lengths and repetitions are insufficient. The user subsequently confirmed
+the Pi had not been power-cycled after replacement: the running firmware for
+that report is unknown, so it is NOT a validated port-read experiment.
 
 The next build adds `PICMD_LOOP_DIAGNOSTICS=1`, preserving the port-read and
 EMMC diagnostic switches. The production default remains zero. It reuses the
@@ -110,3 +112,40 @@ A maximum PC locates an iteration, not the exact instruction responsible for
 the delay. This measures gross loop stalls, not the precise physical GPIO
 transition time; a clean report cannot rule out fractional-microsecond jitter
 or electrical effects. It is a diagnostic build, not a claimed timing fix.
+
+## Confirmed cold-boot timing report
+
+The first returned report lacked all LOOP lines. The user confirmed proper
+image eject but no Pi power-cycle after replacement. After an explicit cold
+boot, kernel `73F8088E...` produced the expected report. The two captured H
+errors were read 55935 / offset 176 / $53->$4F and read 59261 / offset 155 /
+$A0->$80. Both retries matched; the reference guard was unchanged. Total H
+passes were reported as about 69000, not an exact photographed total.
+
+Preserved log: `target/loopdiag-coldboot-20260927/PICMD-EJECT.LOG`.
+
+- Ordinary: 15,706,240,755 iterations, 2,920 over one microsecond;
+  maximum 81,367 us, starting PC $F0A8.
+- Housekeeping: 61,593,101 iterations, 372 over one microsecond;
+  maximum 3 us, starting PC $DF55.
+- Both classic sender-window counters: zero iterations.
+- Detach: zero lost sectors/write errors. EMMC: zero timeouts, max 3252 us.
+
+No link between those aggregate stalls and either failed read is established.
+In particular, the 81 ms maximum cannot be attributed to SD latency or the
+GEOS transfer from these counters alone.
+
+Investigation of the user's existing WHEELS64 partition found the uploaded
+drive code in SYSTEM1. Its nibble table is at $051F; byte sending starts at
+$054F, strobe polling is $0567/$056A, and port writes are $056F, $057A, $0587,
+$0592. It uses an RTS delay at $0647. Therefore the original diagnostic watched
+the wrong addresses for this Wheels routine. SYSTEM1 was extracted into the
+ignored target capture folder; no proprietary binary is committed.
+
+Diagnostic v2 changes only the address classification/report label, adding
+$054F-$059F and $0647-$0648 alongside the classic window. Its `SENDER_V2` rows
+must have nonzero iteration counts before interpreting them as sender timing.
+These addresses come from the disk binary; actual use still requires observing
+them at runtime. A short H run (~1000 reads), followed by PiCMD eject and power
+off, is sufficient for this coverage check. There is no need to wait for a
+mismatch. The clock, sampling mode and housekeeping behavior are unchanged.
