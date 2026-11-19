@@ -734,13 +734,51 @@ public:
 
 	///////////////////////////////////////////////////////////////////////////////////////////////
 	// Fast Serial
+	// value = true pulls DATA low. The fast serial driver and PB1 both pull
+	// DATA through open collector outputs, so they OR on the wire; this used to
+	// overwrite DataSetToOut and so threw PB1's state away while sending.
+	// Pushed to the pin straight away, like PortB_OnPortOut does.
 	static inline void SetFastSerialData(bool value)
 	{
-		DataSetToOut = value;
+		bool newValue = VIA_Data || value;
+		if (DataSetToOut == newValue)
+			return;
+		DataSetToOut = newValue;
+		RefreshIECOutsNow();
 	}
+	// value = true pulls SRQ low. Pushed to the pin straight away rather than
+	// waiting for the once-per-loop RefreshOutsCMDHD().
 	static inline void SetFastSerialSRQ(bool value)
 	{
+		if (SRQSetToOut == value)
+			return;
 		SRQSetToOut = value;
+		RefreshSRQOutNow();
+	}
+	
+	// The drive has turned the fast serial buffer back to input (U10 PB5).
+	// Let go of SRQ and of DATA - only PB1 decides DATA from now on. Without
+	// this both kept the last shifted out bit and clock level, and while
+	// SRQSetToOut is set ReadEmulationModeCMDHD() does not even read the SRQ
+	// pin, so CB1 never saw the host's next fast byte.
+	static inline void EndFastSerialOut(void)
+	{
+		SRQSetToOut = false;
+		DataSetToOut = VIA_Data;
+		RefreshIECOutsNow();
+		RefreshSRQOutNow();
+	}
+
+	static inline void RefreshSRQOutNow(void)
+	{
+		if (!splitIECLines)
+			return;		// there is no SRQ output on non split wiring
+		// Same mapping as RefreshOutsCMDHD(): with an inverting buffer
+		// asserting drives the pin high, with a non inverting one low.
+		if (SRQSetToOut == invertIECOutputs)
+			write32(ARM_GPIO_GPSET0, 1 << PIGPIO_OUT_SRQ);
+		else
+			write32(ARM_GPIO_GPCLR0, 1 << PIGPIO_OUT_SRQ);
 	}
 
 
