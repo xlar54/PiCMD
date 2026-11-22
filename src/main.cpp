@@ -962,6 +962,47 @@ void CheckAutoMountImage(EXIT_TYPE reset_reason , FileBrowser* fileBrowser)
 }
 #endif /* !defined (__CIRCLE__) */
 
+// Sub-microsecond busy-wait for pacing the CMD HD's two 2MHz cycles (option
+// CMDHDHalfCycle), calibrated against the 1MHz system timer at start up.
+static void __attribute__((noinline)) SpinWait(u32 n)
+{
+	for (volatile u32 i = 0; i < n; i++)
+		;
+}
+
+static inline void WaitForTick(void)
+{
+	u32 t = read32(ARM_SYSTIMER_CLO);
+	while (read32(ARM_SYSTIMER_CLO) == t)
+		;
+}
+
+// SpinWait iterations per microsecond
+static u32 CalibrateSpin(void)
+{
+	const u32 chunk = 64;
+	u32 count = 0;
+	WaitForTick();
+	u32 start = read32(ARM_SYSTIMER_CLO);
+	while ((u32)(read32(ARM_SYSTIMER_CLO) - start) < 2000)
+	{
+		SpinWait(chunk);
+		count += chunk;
+	}
+	return count / 2000;
+}
+
+// system timer polls per microsecond, as done by the sync loop
+static u32 CalibratePoll(void)
+{
+	u32 count = 0;
+	WaitForTick();
+	u32 start = read32(ARM_SYSTIMER_CLO);
+	while ((u32)(read32(ARM_SYSTIMER_CLO) - start) < 2000)
+		count++;
+	return count / 2000;
+}
+
 // The CMD HD's four front panel buttons are mapped onto the board's buttons
 // while emulating. The defaults are (all remappable in options.txt);-
 //   button 1 = SWAP 8
@@ -1010,6 +1051,9 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 
 	bool resetButtonPrev = false;
 	bool exitButtonPrev = false;
+	bool forceExit = false;		// EXIT seen directly while in turbo code
+	u32 rawExitHeld = 0;		// ms the EXIT button has been seen down
+	u32 rawResetHeld = 0;		// same for RESET
 
 	inputMappings->directDiskSwapRequest = 0;
 
@@ -1020,6 +1064,7 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 
 	IEC_Bus::VIA = &piCMDHD.via10;
 	IEC_Bus::port = piCMDHD.via10.GetPortB();
+	piCMDHD.DiagReset();	// per session; a bus reset keeps the log
 	piCMDHD.Reset();	// will call IEC_Bus::Reset();
 
 	IEC_Bus::LetSRQBePulledHigh();
@@ -1031,18 +1076,104 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 	ctBefore = read32(ARM_SYSTIMER_CLO);
 #endif
 
+	// Half-cycle pacing (options.txt: CMDHDHalfCycle = 1).
+	//
+	// Normally both 2MHz cycles of a microsecond run back to back and the loop
+	// then idles, so every bus access the drive makes lands on a whole-
+	// microsecond grid, up to 0.5us from where a real drive makes it. The
+	// bit-banged turbos that GEOS 128 and Wheels 128 load into the drive
+	// (2 bits per access of port B, timed by cycle counting, with the C128 at
+	// 2MHz) receive corrupted command blocks that way. With pacing on, the
+	// second cycle waits for the half microsecond, and the housekeeping below
+	// (buttons, keyboard, idle flush) runs only every 16th loop so that the
+	// loop still fits in a microsecond.
+	// The ARM generic timer turned out to tick far slower than CNTFRQ says on
+	// this build (a whole loop measured 0 ticks), so there is no sub-
+	// microsecond clock to wait on. Instead: a busy-wait calibrated against
+	// the system timer at start up, and sized on the fly from how much of
+	// each microsecond the loop leaves idle (counted in the sync loop below).
+	const u32 spinPerUs = CalibrateSpin();
+	const u32 pollPerUs = CalibratePoll();
+	const bool pacing = options.GetCMDHDHalfCycle() && spinPerUs >= 4 && pollPerUs >= 2;
+	const u32 housekeepStep = pacing ? 16 : 1;
+	u32 housekeep = 0;
+	u32 spin = 0;				// busy-wait before cycle 2, in spin iterations
+	u32 polls = 0;				// sync loop polls this loop (idle time)
+	u32 idleSum = 0, windowLoops = 0, windowOverruns = 0;
+	piCMDHD.diagHalfTicks = pacing ? 1 : 0;
+	piCMDHD.diagSpinPerUs = spinPerUs;
+	piCMDHD.diagPollPerUs = pollPerUs;
+
+	// Timing fix (options.txt: CMDHDTimingFix = 1). Turbo code that GEOS 128
+	// and Wheels 128 load into the drive clocks 2 bits per port B access on
+	// fixed cycle counts. A loop that overruns its microsecond (USB keyboard,
+	// buttons, idle flush, interrupts - about 1 in 1500 loops) used to lose
+	// that time for good, so a sample in the middle of a byte came late and
+	// command blocks arrived with a wrong bit pair (7C 04 as 7C 0C). With the
+	// fix, short overruns are caught up straight away, and the housekeeping
+	// is skipped while the drive runs code from RAM.
+	const bool timingFix = options.GetCMDHDTimingFix() != 0;
+	piCMDHD.diagTimingFix = timingFix;
+	unsigned lastCt = 1;
+	u32 turboLoops = 0;
+
 	while (exitReason == EXIT_UNKNOWN)
 	{
 		IEC_Bus::ReadEmulationModeCMDHD();
 
 		// The CMD HD's 65C02 runs at 2MHz; two CPU cycles per 1MHz loop.
+		// (No wait in the loop that also does the housekeeping, so that one
+		// still fits in its microsecond.)
+		const bool housekeepingLoop = housekeep + 1 >= housekeepStep;
 		for (int cycle2MHz = 0; cycle2MHz < 2; ++cycle2MHz)
 		{
+			if (cycle2MHz == 1 && spin && !housekeepingLoop)
+				SpinWait(spin);
 			piCMDHD.m65c02.Step();
 			piCMDHD.Update();
 		}
 
 		IEC_Bus::RefreshOutsCMDHD();	// Now output all outputs.
+
+		// (every 4096th loop it still runs, so the exit button works even if
+		// the drive gets stuck in RAM code)
+		bool inTurbo = timingFix && piCMDHD.diagInRam && ((++turboLoops & 4095) != 0);
+		// While it skips the housekeeping the debounced buttons hardly ever
+		// get read: a press would have to last over a minute to count, so a
+		// drive stuck in uploaded (or runaway) code looked like a hung Pi.
+		// Look at EXIT and RESET directly instead, once a millisecond: held
+		// for 50ms and let go does what the button does.
+		if (inTurbo && (turboLoops & 1023) == 0)
+		{
+			u32 lev = read32(ARM_GPIO_GPLEV0);
+			bool exitNow = buttonExit < 5 && (lev & ButtonPinFlags[buttonExit]) == 0;
+			bool resetNow = buttonReset < 5 && (lev & ButtonPinFlags[buttonReset]) == 0;
+			if (exitNow)
+				rawExitHeld += (rawExitHeld < 1000);
+			else
+			{
+				if (rawExitHeld >= 50)
+					forceExit = true;
+				rawExitHeld = 0;
+			}
+			if (resetNow)
+				rawResetHeld += (rawResetHeld < 1000);
+			else
+			{
+				if (rawResetHeld >= 50)
+				{
+					piCMDHD.Reset();
+					resetCount = 0;
+					ctBefore = read32(ARM_SYSTIMER_CLO);
+				}
+				rawResetHeld = 0;
+			}
+		}
+		if (forceExit)
+			inTurbo = false;	// run the housekeeping now, it does the exit
+		if (!inTurbo && ++housekeep >= housekeepStep)
+		{
+		housekeep = 0;
 
 		IEC_Bus::OutputLED = piCMDHD.IsActivityLEDOn();
 #if defined(RPI3)
@@ -1066,7 +1197,7 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 				lastAccessCount = accessCount;
 				quietLoops = 0;
 			}
-			else if (++quietLoops >= flushAfterLoops)
+			else if ((quietLoops += housekeepStep) >= flushAfterLoops)
 			{
 				quietLoops = 0;
 
@@ -1129,7 +1260,7 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 		// Note: we deliberately do not use CheckButtonsEmulationMode()/Exit()
 		// here as those map the browser's buttons onto disk swapping and would
 		// steal the CMD HD's front panel buttons.
-		bool exitEmulation = false;
+		bool exitEmulation = forceExit;
 		if (buttonExit < 5)
 		{
 			bool exitButtonNow = IEC_Bus::GetInputButton(buttonExit);
@@ -1185,30 +1316,97 @@ extern int mount_new;
 #endif
 			continue;
 		}
+		}	// housekeeping
 
+		bool overrun = false;
 #if defined(RPI2)
 		do  // Sync to the 1MHz clock
 		{
 			asm volatile ("mrc p15,0,%0,c9,c13,0" : "=r" (ctAfter));
 		} while ((ctAfter - ctBefore) < clockCycles1MHz);
 #else
+		polls = 0;
 		do	// Sync to the 1MHz clock
 		{
 			ctAfter = read32(ARM_SYSTIMER_CLO);
+			polls++;
 			unsigned ct = ctAfter - ctBefore;
+			lastCt = ct;
 			if (ct > 1)
 			{
+				overrun = true;
+				piCMDHD.diagOverruns++;	// this loop took more than a microsecond
 				// If this ever occurs then we have taken too long (ie >1us) and lost a cycle.
 				// Cycle accuracy is now in jeopardy. If this occurs during critical communication loops then emulation can fail!
 				//DEBUG_LOG("!");
+				if (ct > 50)	// diagnostics: an SD card access, typically
+					piCMDHD.DiagLog(5, 0, 0, ct);
 			}
 		} while (ctAfter == ctBefore);
 #endif
 		ctBefore = ctAfter;
+		piCMDHD.diagLoops++;
+
+		// Catch up a short overrun: run the microseconds that were missed now,
+		// back to back, so the drive is in step with real time again. Long
+		// stalls (SD card) are left alone - racing through tens of
+		// milliseconds would do more harm than the stall.
+		if (timingFix && lastCt >= 2 && lastCt <= 8)
+		{
+			piCMDHD.diagCatchups++;
+			for (unsigned us = 1; us < lastCt; ++us)
+			{
+				IEC_Bus::ReadEmulationModeCMDHD();
+				for (int cycle2MHz = 0; cycle2MHz < 2; ++cycle2MHz)
+				{
+					piCMDHD.m65c02.Step();
+					piCMDHD.Update();
+				}
+				IEC_Bus::RefreshOutsCMDHD();
+			}
+			ctBefore = read32(ARM_SYSTIMER_CLO);
+		}
+		lastCt = 1;
+
+		// Size the half-cycle wait from the idle time of the last 1024 loops:
+		// with the loop's own work W (without the wait), cycle 1 starts at the
+		// tick and cycle 2 should start half a microsecond later, so wait about
+		// 500ns - W/2. Back off when loops start running over a microsecond.
+		if (pacing && !overrun)
+		{
+			idleSum += polls;
+			if (++windowLoops == 1024)
+			{
+				u32 idleNs = (u32)((u64)idleSum * 1000 / pollPerUs / windowLoops);
+				u32 workNs = idleNs < 1000 ? 1000 - idleNs : 0;
+				u32 spinNs = (u32)((u64)spin * 1000 / spinPerUs);
+				u32 baseNs = workNs > spinNs ? workNs - spinNs : 0;
+				u32 targetNs = baseNs < 1000 ? 500 - baseNs / 2 : 0;
+				if (baseNs + targetNs > 850)
+					targetNs = baseNs < 850 ? 850 - baseNs : 0;
+				if (windowOverruns > windowLoops / 100)
+					targetNs = spinNs / 2;		// too long: halve the wait
+				spin = targetNs * spinPerUs / 1000;
+				piCMDHD.diagSpinNs = targetNs;
+				piCMDHD.diagBaseNs = baseNs;
+				idleSum = 0;
+				windowLoops = 0;
+				windowOverruns = 0;
+			}
+		}
+		else if (pacing)
+			windowOverruns++;
 	}
 
 	// Make sure everything is flushed to the SD card before leaving.
 	piCMDHD.Eject();
+
+	// Diagnostics timeline, read on a PC to see what the drive was doing.
+#if defined(__CIRCLE__)
+	piCMDHD.DiagWrite("SD:/picmd-diag.txt");
+#else
+	piCMDHD.DiagWrite("picmd-diag.txt");
+#endif
 
 	return exitReason;
 }

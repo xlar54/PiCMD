@@ -57,6 +57,8 @@ public:
 	// reads ATN can drive it too.
 	inline unsigned int GetCMDHDAtnOutGPIO() const { return CMDHDAtnOutGPIO; }
 	inline unsigned int GetCMDHDLcdLamps() const { return CMDHDLcdLamps; }
+	inline unsigned int GetCMDHDHalfCycle() const { return CMDHDHalfCycle; }
+	inline unsigned int GetCMDHDTimingFix() const { return CMDHDTimingFix; }
 	inline unsigned int GetSupportUARTInput() const { return supportUARTInput; }
 
 	inline unsigned int GraphIEC() const { return graphIEC; }
@@ -142,6 +144,8 @@ private:
 	unsigned int CMDHDCacheMB;
 	unsigned int CMDHDAtnOutGPIO;
 	unsigned int CMDHDLcdLamps;
+	unsigned int CMDHDHalfCycle;
+	unsigned int CMDHDTimingFix;
 	unsigned int onResetChangeToStartingFolder;
 	unsigned int supportUARTInput;
 	unsigned int graphIEC;

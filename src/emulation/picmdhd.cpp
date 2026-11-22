@@ -349,12 +349,14 @@ static void Via10PortB_OnPortOut(void* pUserData, unsigned char status)
 		// Back to input: release what the fast serial driver was holding.
 		// Done after PortB_OnPortOut so DATA falls back to this write's PB1.
 		hd->txArmed = false;
+		hd->diagDirIn++;
 		IEC_Bus::EndFastSerialOut();
 	}
 	else if (oldDirection == FAST_SERIAL_DIR_IN && hd->fastSerialDirection == FAST_SERIAL_DIR_OUT)
 	{
 		hd->txClockStarted = false;
 		hd->txLastClock = hd->via10.GetShiftClockOut();
+		hd->diagDirOut++;
 	}
 }
 
@@ -427,6 +429,172 @@ void PiCMDHD::ResetFastSerialOut()
 	txArmed = false;
 	txLastClock = true;		// the shift clock idles high
 	txClockStarted = false;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Diagnostics
+///////////////////////////////////////////////////////////////////////////////
+
+void PiCMDHD::DiagReset()
+{
+	diagEventPos = 0;
+	diagCycles = 0;
+	diagTracePos = 0;
+	diagPrevPC = 0;
+	diagLastAtn = false;
+	diagInRam = false;
+	diagOrbWrites = 0;
+	diagLastOrbRead = 0xff;
+	diagDirOut = 0;
+	diagDirIn = 0;
+	diagHalfTicks = 0;
+	diagLoops = 0;
+	diagOverruns = 0;
+	diagSpinPerUs = 0;
+	diagPollPerUs = 0;
+	diagSpinNs = 0;
+	diagBaseNs = 0;
+	diagTimingFix = 0;
+	diagCatchups = 0;
+	memset(diagAcr, 0, sizeof(diagAcr));
+	memset(diagSrReads, 0, sizeof(diagSrReads));
+	memset(diagSrWrites, 0, sizeof(diagSrWrites));
+}
+
+void PiCMDHD::DiagLog(u8 type, u8 a, u8 b, u32 x)
+{
+	DiagEntry& e = diagEvents[diagEventPos++ & (DIAG_EVENTS - 1)];
+	e.type = type;
+	e.a = a;
+	e.b = b;
+	e.t = diagCycles;
+	e.x = x;
+}
+
+bool PiCMDHD::DiagWrite(const char* filename)
+{
+	static char text[262144];
+	int n = 0;
+	u32 i;
+
+	#define APPEND(...) \
+		do { if (n < (int)sizeof(text)) n += snprintf(text + n, sizeof(text) - n, __VA_ARGS__); } while (0)
+
+	APPEND("Pi-CMD diagnostics (pottendo build)\r\n\r\n");
+	APPEND("mode  ACR-writes  SR-reads  SR-writes\r\n");
+	for (i = 0; i < 8; i++)
+		APPEND("%4u  %10u  %8u  %9u\r\n", (unsigned)i, (unsigned)diagAcr[i],
+			(unsigned)diagSrReads[i], (unsigned)diagSrWrites[i]);
+	APPEND("PB5 IN->OUT %u  OUT->IN %u\r\n", (unsigned)diagDirOut, (unsigned)diagDirIn);
+	APPEND("Half-cycle pacing: %s\r\n", diagHalfTicks ? "ON" : "off");
+	APPEND("Loops %u, overruns (>1us) %u\r\n", (unsigned)diagLoops, (unsigned)diagOverruns);
+	APPEND("Calibration: %u spin iterations/us, %u timer polls/us\r\n",
+		(unsigned)diagSpinPerUs, (unsigned)diagPollPerUs);
+	APPEND("Loop work without wait ~%u ns, wait before cycle 2 %u ns (last window)\r\n",
+		(unsigned)diagBaseNs, (unsigned)diagSpinNs);
+	APPEND("Timing fix: %s, short overruns caught up: %u\r\n",
+		diagTimingFix ? "ON" : "off", (unsigned)diagCatchups);
+
+	APPEND("\r\nEvents, oldest first (time in us; R/W fast serial byte (m = shift mode), A+/A- ATN,\r\n"
+		"STALL emulation stopped, CODE drive runs uploaded code at PC, HDOS back in ROM after n port B writes):\r\n");
+	u32 count = diagEventPos < DIAG_EVENTS ? diagEventPos : DIAG_EVENTS;
+	u32 start = diagEventPos - count;
+	for (i = 0; i < count; i++)
+	{
+		const DiagEntry& e = diagEvents[(start + i) & (DIAG_EVENTS - 1)];
+		unsigned us = (unsigned)(e.t / 2);
+		char c = (e.a >= 0x20 && e.a < 0x7f) ? (char)e.a : '.';
+		switch (e.type)
+		{
+		case 1: APPEND("%10u R %02x %c m%u\r\n", us, (unsigned)e.a, c, (unsigned)e.b); break;
+		case 2: APPEND("%10u W %02x %c m%u\r\n", us, (unsigned)e.a, c, (unsigned)e.b); break;
+		case 3: APPEND("%10u A+\r\n", us); break;
+		case 4: APPEND("%10u A-\r\n", us); break;
+		case 5: APPEND("%10u STALL %u us\r\n", us, (unsigned)e.x); break;
+		case 6: APPEND("%10u CODE $%04x\r\n", us, (unsigned)e.x); break;
+		case 7: APPEND("%10u HDOS (%u port B writes)\r\n", us, (unsigned)e.x); break;
+		// port B as seen by uploaded code; t in 2MHz cycles for precision.
+		// bits: 0 DATA in, 1 DATA out, 2 CLK in, 3 CLK out, 4 ATNA, 7 ATN in
+		case 8: APPEND("%10u   rd %02x  @%04x  cyc %u\r\n", us, (unsigned)e.a, (unsigned)e.x, (unsigned)e.t); break;
+		case 9: APPEND("%10u   WR %02x  @%04x  cyc %u\r\n", us, (unsigned)e.a, (unsigned)e.x, (unsigned)e.t); break;
+		}
+	}
+
+	u16 PC; u8 SP, A, X, Y, P;
+	m65c02.GetRegs(PC, SP, A, X, Y, P);
+	APPEND("\r\nDrive CPU at exit: PC=%04x A=%02x X=%02x Y=%02x SP=%02x P=%02x\r\n",
+		(unsigned)PC, (unsigned)A, (unsigned)X, (unsigned)Y, (unsigned)SP, (unsigned)P);
+	APPEND("\r\nPC jump targets, oldest first:\r\n");
+	count = diagTracePos < DIAG_TRACE ? diagTracePos : DIAG_TRACE;
+	start = diagTracePos - count;
+	for (i = 0; i < count; i++)
+		APPEND("%04x%s", (unsigned)diagTrace[(start + i) & (DIAG_TRACE - 1)], ((i & 15) == 15) ? "\r\n" : " ");
+
+	// Where the CPU is stuck: the code around PC (read through the drive's
+	// own memory map, so ROM shows as ROM), the VIAs and the SCSI bus.
+	{
+		u16 from = (u16)((PC & 0xfff0) - 0x80);
+		APPEND("\r\n\r\nMemory around PC ($%04x-$%04x):\r\n", (unsigned)from, (unsigned)(u16)(from + 0xff));
+		for (u32 a = 0; a < 0x100; a += 16)
+		{
+			APPEND("%04x:", (unsigned)(u16)(from + a));
+			for (u32 b = 0; b < 16; b++)
+			{
+				u16 ad = (u16)(from + a + b);
+				// don't touch I/O ($8000-$8FFF) - reads there have side effects
+				u8 v = (ad >= 0x8000 && ad < 0x9000) ? 0 : Read(ad);
+				APPEND(" %02x", (unsigned)v);
+			}
+			APPEND("\r\n");
+		}
+		APPEND("\r\nVIA U9 (SCSI)  regs 0-15:");
+		for (u32 r = 0; r < 16; r++) APPEND(" %02x", (unsigned)via9.Peek(r));
+		APPEND("\r\nVIA U10 (IEC)  regs 0-15:");
+		for (u32 r = 0; r < 16; r++) APPEND(" %02x", (unsigned)via10.Peek(r));
+		APPEND("\r\nPPI U11 out %02x %02x %02x  in %02x %02x %02x   LEDs %02x\r\n",
+			(unsigned)i8255a_o[0], (unsigned)i8255a_o[1], (unsigned)i8255a_o[2],
+			(unsigned)i8255a_i[0], (unsigned)i8255a_i[1], (unsigned)i8255a_i[2], (unsigned)LEDs);
+		APPEND("SCSI state %u target %u lun %u cmd %02x status %u req %u ack %u bsyo %u bsyi %u sel %u cd %u io %u msg %u atn %u rst %u\r\n",
+			(unsigned)scsi.state, (unsigned)scsi.target, (unsigned)scsi.lun, (unsigned)scsi.command,
+			(unsigned)scsi.status, (unsigned)scsi.req, (unsigned)scsi.ack, (unsigned)scsi.bsyo,
+			(unsigned)scsi.bsyi, (unsigned)scsi.sel, (unsigned)scsi.cd, (unsigned)scsi.io,
+			(unsigned)scsi.msg, (unsigned)scsi.atn, (unsigned)scsi.rst);
+		APPEND("SCSI address %u blocks %u seq %u cmd_buf %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\r\n",
+			(unsigned)scsi.address, (unsigned)scsi.blocks, (unsigned)scsi.seq,
+			scsi.cmd_buf[0], scsi.cmd_buf[1], scsi.cmd_buf[2], scsi.cmd_buf[3], scsi.cmd_buf[4],
+			scsi.cmd_buf[5], scsi.cmd_buf[6], scsi.cmd_buf[7], scsi.cmd_buf[8], scsi.cmd_buf[9]);
+	}
+
+	// GEOS' format command jumped to $0C7C - show that page too
+	APPEND("\r\nDrive RAM $0C00-$0CFF:\r\n");
+	for (u32 a = 0x0c00; a < 0x0d00; a += 16)
+	{
+		APPEND("%04x:", (unsigned)a);
+		for (u32 b = 0; b < 16; b++)
+			APPEND(" %02x", (unsigned)ram[a + b]);
+		APPEND("\r\n");
+	}
+
+	APPEND("\r\n\r\nDrive RAM $0000-$08FF:\r\n");
+	for (u32 a = 0; a < 0x0900; a += 16)
+	{
+		APPEND("%04x:", (unsigned)a);
+		for (u32 b = 0; b < 16; b++)
+			APPEND(" %02x", (unsigned)ram[a + b]);
+		APPEND("\r\n");
+	}
+	#undef APPEND
+
+	if (n > (int)sizeof(text) - 1)
+		n = (int)sizeof(text) - 1;
+
+	FIL fp;
+	UINT written = 0;
+	if (f_open(&fp, filename, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+		return false;
+	FRESULT res = f_write(&fp, text, (UINT)n, &written);
+	f_close(&fp);
+	return res == FR_OK && written == (UINT)n;
 }
 
 bool PiCMDHD::SetROM(const unsigned char* data, unsigned size)
@@ -739,7 +907,29 @@ u8 PiCMDHD::Read(u16 address)
 		case 0x1: // 0x81xx U10
 			reg = address & 15;
 			if (reg == VIA_REG_ORB)
+			{
 				IEC_Bus::SampleIECInsNow();	// event-driven DATA/CLOCK sample, see iec_bus.h
+				if (diagInRam)
+				{
+					// diagnostics: what uploaded turbo code reads on port B,
+					// logged when it changes (polling loops would flood it)
+					value = via10.Read(reg);
+					if (value != diagLastOrbRead)
+					{
+						diagLastOrbRead = value;
+						DiagLog(8, value, 0, m65c02.GetPC());
+					}
+					return value;
+				}
+			}
+			if (reg == VIA_REG_SR)
+			{
+				u8 mode = via10.GetShiftMode();
+				value = via10.Read(reg);
+				diagSrReads[mode]++;
+				DiagLog(1, value, mode, 0);
+				return value;
+			}
 			return via10.Read(reg);
 		case 0x4: // 0x84xx U9
 		case 0x5: // 0x85xx U9
@@ -884,6 +1074,15 @@ void PiCMDHD::Write(u16 address, u8 value)
 				txArmed = true;
 				txClockStarted = false;
 				txLastClock = true;
+				diagSrWrites[via10.GetShiftMode()]++;
+				DiagLog(2, value, via10.GetShiftMode(), 0);
+			}
+			else if (reg == 11)		// ACR
+				diagAcr[(value >> 2) & 7]++;
+			else if (reg == VIA_REG_ORB && diagInRam)
+			{
+				diagOrbWrites++;
+				DiagLog(9, value, 0, m65c02.GetPC());
 			}
 			via10.Write(reg, value);
 			break;
@@ -1013,6 +1212,43 @@ void PiCMDHD::Update()
 		// real hardware: DATA pin 55 read as 54, 33 as 3b).
 		via10.InputCB2(!IEC_Bus::GetPI_Data());
 		via10.InputCB1(!IEC_Bus::GetPI_SRQ());
+	}
+
+	// Diagnostics: drive CPU jumps, uploaded code (M-W/M-E, e.g. GEOS and
+	// Wheels turbo routines in drive RAM) starting and ending, and ATN.
+	diagCycles++;
+	{
+		u16 pc = m65c02.GetPC();
+		if (pc != diagPrevPC && pc != (u16)(diagPrevPC + 1) && pc != (u16)(diagPrevPC + 2) && pc != (u16)(diagPrevPC + 3))
+			diagTrace[diagTracePos++ & (DIAG_TRACE - 1)] = pc;
+		diagPrevPC = pc;
+
+		// GetPC() can show an operand or I/O address part way through an
+		// instruction, so only RAM code ($0300-$07FF) or ROM ($C000+) count
+		// as a change of where the drive is running.
+		bool inRam = diagInRam;
+		if (pc >= 0x0300 && pc < 0x0800)
+			inRam = true;
+		else if (pc >= 0xC000)
+			inRam = false;
+		if (inRam != diagInRam)
+		{
+			diagInRam = inRam;
+			if (inRam)
+			{
+				diagOrbWrites = 0;
+				DiagLog(6, 0, 0, pc);
+			}
+			else
+				DiagLog(7, 0, 0, diagOrbWrites);
+		}
+
+		bool atn = IEC_Bus::GetPI_Atn();
+		if (atn != diagLastAtn)
+		{
+			diagLastAtn = atn;
+			DiagLog(atn ? 3 : 4, 0, 0, 0);
+		}
 	}
 
 	// Installation mode holds SWAP8+SWAP9 virtually for a while after reset.

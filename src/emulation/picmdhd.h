@@ -168,6 +168,41 @@ public:
 	bool txLastClock;		// shift clock (CB1) on the previous cycle
 	bool txClockStarted;	// this byte's first falling edge has gone by
 
+	// Diagnostics: a timeline written to picmd-diag.txt when emulation is
+	// left with the exit button. Types: 1 SR read, 2 SR write, 3 ATN on,
+	// 4 ATN off, 5 stall (x = us), 6 drive runs uploaded code (x = PC),
+	// 7 back in HDOS (x = U10 port B writes made by that code).
+	struct DiagEntry { u8 type, a, b; u32 t; u32 x; };
+	static const u32 DIAG_EVENTS = 4096;	// power of two
+	static const u32 DIAG_TRACE = 256;		// power of two
+	DiagEntry diagEvents[DIAG_EVENTS];
+	u32 diagEventPos;
+	u32 diagCycles;
+	u16 diagTrace[DIAG_TRACE];
+	u32 diagTracePos;
+	u16 diagPrevPC;
+	bool diagLastAtn;
+	bool diagInRam;
+	u32 diagOrbWrites;
+	u8 diagLastOrbRead;
+	u32 diagAcr[8];
+	u32 diagSrReads[8];
+	u32 diagSrWrites[8];
+	u32 diagDirOut;
+	u32 diagDirIn;
+	u32 diagHalfTicks;	// CMDHDHalfCycle pacing on (1) or off (0)
+	u32 diagLoops;		// emulation loops (microseconds)
+	u32 diagOverruns;	// loops that took longer than a microsecond
+	u32 diagSpinPerUs;	// pacing calibration: busy-wait iterations per us
+	u32 diagPollPerUs;	// ...and system timer polls per us
+	u32 diagSpinNs;		// current wait before cycle 2
+	u32 diagBaseNs;
+	u32 diagTimingFix;	// CMDHDTimingFix on
+	u32 diagCatchups;	// short overruns caught up		// measured loop work without the wait
+	void DiagReset();
+	void DiagLog(u8 type, u8 a, u8 b, u32 x);
+	bool DiagWrite(const char* filename);
+
 	// SCSI glue state (mirrors cmdhd_context_t in VICE)
 	u8 LEDs;			// U20 latch
 	u8 i8255a_i[3];		// PPI input lines
