@@ -1064,7 +1064,9 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 
 	IEC_Bus::VIA = &piCMDHD.via10;
 	IEC_Bus::port = piCMDHD.via10.GetPortB();
+#if defined (DEBUG_FAST_SERIAL)	
 	piCMDHD.DiagReset();	// per session; a bus reset keeps the log
+#endif	
 	piCMDHD.Reset();	// will call IEC_Bus::Reset();
 
 	IEC_Bus::LetSRQBePulledHigh();
@@ -1100,10 +1102,11 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 	u32 spin = 0;				// busy-wait before cycle 2, in spin iterations
 	u32 polls = 0;				// sync loop polls this loop (idle time)
 	u32 idleSum = 0, windowLoops = 0, windowOverruns = 0;
+#if defined (DEBUG_FAST_SERIAL)	
 	piCMDHD.diagHalfTicks = pacing ? 1 : 0;
 	piCMDHD.diagSpinPerUs = spinPerUs;
 	piCMDHD.diagPollPerUs = pollPerUs;
-
+#endif
 	// Timing fix (options.txt: CMDHDTimingFix = 1). Turbo code that GEOS 128
 	// and Wheels 128 load into the drive clocks 2 bits per port B access on
 	// fixed cycle counts. A loop that overruns its microsecond (USB keyboard,
@@ -1113,7 +1116,9 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 	// fix, short overruns are caught up straight away, and the housekeeping
 	// is skipped while the drive runs code from RAM.
 	const bool timingFix = options.GetCMDHDTimingFix() != 0;
+#if defined (DEBUG_FAST_SERIAL)	
 	piCMDHD.diagTimingFix = timingFix;
+#endif	
 	unsigned lastCt = 1;
 	u32 turboLoops = 0;
 
@@ -1137,7 +1142,11 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 
 		// (every 4096th loop it still runs, so the exit button works even if
 		// the drive gets stuck in RAM code)
-		bool inTurbo = timingFix && piCMDHD.diagInRam && ((++turboLoops & 4095) != 0);
+		bool inTurbo = timingFix && 
+#if defined (DEBUG_FAST_SERIAL)		
+		piCMDHD.diagInRam && 
+#endif		
+		((++turboLoops & 4095) != 0);
 		// While it skips the housekeeping the debounced buttons hardly ever
 		// get read: a press would have to last over a minute to count, so a
 		// drive stuck in uploaded (or runaway) code looked like a hung Pi.
@@ -1335,17 +1344,21 @@ extern int mount_new;
 			if (ct > 1)
 			{
 				overrun = true;
+#if defined (DEBUG_FAST_SERIAL)				
 				piCMDHD.diagOverruns++;	// this loop took more than a microsecond
 				// If this ever occurs then we have taken too long (ie >1us) and lost a cycle.
 				// Cycle accuracy is now in jeopardy. If this occurs during critical communication loops then emulation can fail!
 				//DEBUG_LOG("!");
 				if (ct > 50)	// diagnostics: an SD card access, typically
 					piCMDHD.DiagLog(5, 0, 0, ct);
+#endif					
 			}
 		} while (ctAfter == ctBefore);
 #endif
 		ctBefore = ctAfter;
+#if defined (DEBUG_FAST_SERIAL)		
 		piCMDHD.diagLoops++;
+#endif		
 
 		// Catch up a short overrun: run the microseconds that were missed now,
 		// back to back, so the drive is in step with real time again. Long
@@ -1353,7 +1366,9 @@ extern int mount_new;
 		// milliseconds would do more harm than the stall.
 		if (timingFix && lastCt >= 2 && lastCt <= 8)
 		{
+#if defined (DEBUG_FAST_SERIAL)			
 			piCMDHD.diagCatchups++;
+#endif			
 			for (unsigned us = 1; us < lastCt; ++us)
 			{
 				IEC_Bus::ReadEmulationModeCMDHD();
@@ -1387,8 +1402,10 @@ extern int mount_new;
 				if (windowOverruns > windowLoops / 100)
 					targetNs = spinNs / 2;		// too long: halve the wait
 				spin = targetNs * spinPerUs / 1000;
+#if defined (DEBUG_FAST_SERIAL)				
 				piCMDHD.diagSpinNs = targetNs;
 				piCMDHD.diagBaseNs = baseNs;
+#endif				
 				idleSum = 0;
 				windowLoops = 0;
 				windowOverruns = 0;
@@ -1401,11 +1418,13 @@ extern int mount_new;
 	// Make sure everything is flushed to the SD card before leaving.
 	piCMDHD.Eject();
 
+#if defined (DEBUG_FAST_SERIAL)	
 	// Diagnostics timeline, read on a PC to see what the drive was doing.
 #if defined(__CIRCLE__)
 	piCMDHD.DiagWrite("SD:/picmd-diag.txt");
 #else
 	piCMDHD.DiagWrite("picmd-diag.txt");
+#endif
 #endif
 
 	return exitReason;

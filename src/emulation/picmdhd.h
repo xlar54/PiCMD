@@ -41,6 +41,7 @@
 #include "iec_bus.h"
 using namespace CMD_6522;
 using namespace CMD;
+/* #define DEBUG_FAST_SERIAL */
 #endif
 #endif
 
@@ -167,7 +168,7 @@ public:
 	bool txArmed;			// SR written since the buffer turned to output
 	bool txLastClock;		// shift clock (CB1) on the previous cycle
 	bool txClockStarted;	// this byte's first falling edge has gone by
-
+#if defined (DEBUG_FAST_SERIAL)
 	// Diagnostics: a timeline written to picmd-diag.txt when emulation is
 	// left with the exit button. Types: 1 SR read, 2 SR write, 3 ATN on,
 	// 4 ATN off, 5 stall (x = us), 6 drive runs uploaded code (x = PC),
@@ -202,6 +203,7 @@ public:
 	void DiagReset();
 	void DiagLog(u8 type, u8 a, u8 b, u32 x);
 	bool DiagWrite(const char* filename);
+#endif
 
 	// SCSI glue state (mirrors cmdhd_context_t in VICE)
 	u8 LEDs;			// U20 latch

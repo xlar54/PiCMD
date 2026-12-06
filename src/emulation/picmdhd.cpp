@@ -349,14 +349,18 @@ static void Via10PortB_OnPortOut(void* pUserData, unsigned char status)
 		// Back to input: release what the fast serial driver was holding.
 		// Done after PortB_OnPortOut so DATA falls back to this write's PB1.
 		hd->txArmed = false;
+#if defined (DEBUG_FAST_SERIAL)		
 		hd->diagDirIn++;
+#endif		
 		IEC_Bus::EndFastSerialOut();
 	}
 	else if (oldDirection == FAST_SERIAL_DIR_IN && hd->fastSerialDirection == FAST_SERIAL_DIR_OUT)
 	{
 		hd->txClockStarted = false;
 		hd->txLastClock = hd->via10.GetShiftClockOut();
+#if defined (DEBUG_FAST_SERIAL)		
 		hd->diagDirOut++;
+#endif
 	}
 }
 
@@ -431,6 +435,7 @@ void PiCMDHD::ResetFastSerialOut()
 	txClockStarted = false;
 }
 
+#if defined (DEBUG_FAST_SERIAL)
 ///////////////////////////////////////////////////////////////////////////////
 // Diagnostics
 ///////////////////////////////////////////////////////////////////////////////
@@ -596,6 +601,7 @@ bool PiCMDHD::DiagWrite(const char* filename)
 	f_close(&fp);
 	return res == FR_OK && written == (UINT)n;
 }
+#endif
 
 bool PiCMDHD::SetROM(const unsigned char* data, unsigned size)
 {
@@ -909,6 +915,7 @@ u8 PiCMDHD::Read(u16 address)
 			if (reg == VIA_REG_ORB)
 			{
 				IEC_Bus::SampleIECInsNow();	// event-driven DATA/CLOCK sample, see iec_bus.h
+#if defined (DEBUG_FAST_SERIAL)				
 				if (diagInRam)
 				{
 					// diagnostics: what uploaded turbo code reads on port B,
@@ -921,13 +928,16 @@ u8 PiCMDHD::Read(u16 address)
 					}
 					return value;
 				}
+#endif				
 			}
 			if (reg == VIA_REG_SR)
 			{
 				u8 mode = via10.GetShiftMode();
 				value = via10.Read(reg);
+#if defined (DEBUG_FAST_SERIAL)				
 				diagSrReads[mode]++;
 				DiagLog(1, value, mode, 0);
+#endif				
 				return value;
 			}
 			return via10.Read(reg);
@@ -1074,9 +1084,12 @@ void PiCMDHD::Write(u16 address, u8 value)
 				txArmed = true;
 				txClockStarted = false;
 				txLastClock = true;
+#if defined (DEBUG_FAST_SERIAL)				
 				diagSrWrites[via10.GetShiftMode()]++;
 				DiagLog(2, value, via10.GetShiftMode(), 0);
+#endif				
 			}
+#if defined (DEBUG_FAST_SERIAL)			
 			else if (reg == 11)		// ACR
 				diagAcr[(value >> 2) & 7]++;
 			else if (reg == VIA_REG_ORB && diagInRam)
@@ -1084,6 +1097,7 @@ void PiCMDHD::Write(u16 address, u8 value)
 				diagOrbWrites++;
 				DiagLog(9, value, 0, m65c02.GetPC());
 			}
+#endif			
 			via10.Write(reg, value);
 			break;
 		case 0x4: // 0x84xx U9
@@ -1214,6 +1228,7 @@ void PiCMDHD::Update()
 		via10.InputCB1(!IEC_Bus::GetPI_SRQ());
 	}
 
+#if defined (DEBUG_FAST_SERIAL)
 	// Diagnostics: drive CPU jumps, uploaded code (M-W/M-E, e.g. GEOS and
 	// Wheels turbo routines in drive RAM) starting and ending, and ATN.
 	diagCycles++;
@@ -1250,6 +1265,7 @@ void PiCMDHD::Update()
 			DiagLog(atn ? 3 : 4, 0, 0, 0);
 		}
 	}
+#endif
 
 	// Installation mode holds SWAP8+SWAP9 virtually for a while after reset.
 	if (virtualButtonCountdown)
