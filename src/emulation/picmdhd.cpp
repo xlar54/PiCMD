@@ -23,6 +23,9 @@
 #include "picmdhd.h"
 #include "iec_bus.h"
 #include "debug.h"
+#if defined (__CIRCLE__)
+using namespace CMD;
+#endif
 
 extern PiCMDHD piCMDHD;
 
@@ -62,6 +65,7 @@ enum
 #define VIA_REG_ORB    0
 #define VIA_REG_ORA    1
 #define VIA_REG_ORA_NH 15
+#define VIA_REG_SR     10
 
 ///////////////////////////////////////////////////////////////////////////////
 // CPU bus functions
@@ -331,12 +335,33 @@ static void Via10PortB_OnPortOut(void* pUserData, unsigned char status)
 {
 	PiCMDHD* hd = (PiCMDHD*)pUserData;
 
+	unsigned oldDirection = hd->fastSerialDirection;
+
 	if (status & VIA10_PINS_FAST_SER_DIR)
 		hd->fastSerialDirection = FAST_SERIAL_DIR_OUT;
 	else
 		hd->fastSerialDirection = FAST_SERIAL_DIR_IN;
 
 	IEC_Bus::PortB_OnPortOut(0, status);
+
+	if (oldDirection == FAST_SERIAL_DIR_OUT && hd->fastSerialDirection == FAST_SERIAL_DIR_IN)
+	{
+		// Back to input: release what the fast serial driver was holding.
+		// Done after PortB_OnPortOut so DATA falls back to this write's PB1.
+		hd->txArmed = false;
+#if defined (DEBUG_FAST_SERIAL)		
+		hd->diagDirIn++;
+#endif		
+		IEC_Bus::EndFastSerialOut();
+	}
+	else if (oldDirection == FAST_SERIAL_DIR_IN && hd->fastSerialDirection == FAST_SERIAL_DIR_OUT)
+	{
+		hd->txClockStarted = false;
+		hd->txLastClock = hd->via10.GetShiftClockOut();
+#if defined (DEBUG_FAST_SERIAL)		
+		hd->diagDirOut++;
+#endif
+	}
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -363,6 +388,7 @@ void PiCMDHD::Initialise()
 	virtualButtonCountdown = 0;
 	virtualButtonMask = 0;
 	fastSerialDirection = FAST_SERIAL_DIR_IN;
+	ResetFastSerialOut();
 
 	memset(ram, 0, sizeof(ram));
 	memset(&scsi, 0, sizeof(scsi));
@@ -398,6 +424,184 @@ void PiCMDHD::Initialise()
 	scsi.user_read = cmdhd_scsiread;
 	scsi.user_write = cmdhd_scsiwrite;
 }
+
+void PiCMDHD::ResetFastSerialOut()
+{
+	txByte = 0xff;
+	txBit = 0;
+	txDelay = 0;
+	txArmed = false;
+	txLastClock = true;		// the shift clock idles high
+	txClockStarted = false;
+}
+
+#if defined (DEBUG_FAST_SERIAL)
+///////////////////////////////////////////////////////////////////////////////
+// Diagnostics
+///////////////////////////////////////////////////////////////////////////////
+
+void PiCMDHD::DiagReset()
+{
+	diagEventPos = 0;
+	diagCycles = 0;
+	diagTracePos = 0;
+	diagPrevPC = 0;
+	diagLastAtn = false;
+	diagInRam = false;
+	diagOrbWrites = 0;
+	diagLastOrbRead = 0xff;
+	diagDirOut = 0;
+	diagDirIn = 0;
+	diagHalfTicks = 0;
+	diagLoops = 0;
+	diagOverruns = 0;
+	diagSpinPerUs = 0;
+	diagPollPerUs = 0;
+	diagSpinNs = 0;
+	diagBaseNs = 0;
+	diagTimingFix = 0;
+	diagCatchups = 0;
+	memset(diagAcr, 0, sizeof(diagAcr));
+	memset(diagSrReads, 0, sizeof(diagSrReads));
+	memset(diagSrWrites, 0, sizeof(diagSrWrites));
+}
+
+void PiCMDHD::DiagLog(u8 type, u8 a, u8 b, u32 x)
+{
+	DiagEntry& e = diagEvents[diagEventPos++ & (DIAG_EVENTS - 1)];
+	e.type = type;
+	e.a = a;
+	e.b = b;
+	e.t = diagCycles;
+	e.x = x;
+}
+
+bool PiCMDHD::DiagWrite(const char* filename)
+{
+	static char text[262144];
+	int n = 0;
+	u32 i;
+
+	#define APPEND(...) \
+		do { if (n < (int)sizeof(text)) n += snprintf(text + n, sizeof(text) - n, __VA_ARGS__); } while (0)
+
+	APPEND("Pi-CMD diagnostics (pottendo build)\r\n\r\n");
+	APPEND("mode  ACR-writes  SR-reads  SR-writes\r\n");
+	for (i = 0; i < 8; i++)
+		APPEND("%4u  %10u  %8u  %9u\r\n", (unsigned)i, (unsigned)diagAcr[i],
+			(unsigned)diagSrReads[i], (unsigned)diagSrWrites[i]);
+	APPEND("PB5 IN->OUT %u  OUT->IN %u\r\n", (unsigned)diagDirOut, (unsigned)diagDirIn);
+	APPEND("Half-cycle pacing: %s\r\n", diagHalfTicks ? "ON" : "off");
+	APPEND("Loops %u, overruns (>1us) %u\r\n", (unsigned)diagLoops, (unsigned)diagOverruns);
+	APPEND("Calibration: %u spin iterations/us, %u timer polls/us\r\n",
+		(unsigned)diagSpinPerUs, (unsigned)diagPollPerUs);
+	APPEND("Loop work without wait ~%u ns, wait before cycle 2 %u ns (last window)\r\n",
+		(unsigned)diagBaseNs, (unsigned)diagSpinNs);
+	APPEND("Timing fix: %s, short overruns caught up: %u\r\n",
+		diagTimingFix ? "ON" : "off", (unsigned)diagCatchups);
+
+	APPEND("\r\nEvents, oldest first (time in us; R/W fast serial byte (m = shift mode), A+/A- ATN,\r\n"
+		"STALL emulation stopped, CODE drive runs uploaded code at PC, HDOS back in ROM after n port B writes):\r\n");
+	u32 count = diagEventPos < DIAG_EVENTS ? diagEventPos : DIAG_EVENTS;
+	u32 start = diagEventPos - count;
+	for (i = 0; i < count; i++)
+	{
+		const DiagEntry& e = diagEvents[(start + i) & (DIAG_EVENTS - 1)];
+		unsigned us = (unsigned)(e.t / 2);
+		char c = (e.a >= 0x20 && e.a < 0x7f) ? (char)e.a : '.';
+		switch (e.type)
+		{
+		case 1: APPEND("%10u R %02x %c m%u\r\n", us, (unsigned)e.a, c, (unsigned)e.b); break;
+		case 2: APPEND("%10u W %02x %c m%u\r\n", us, (unsigned)e.a, c, (unsigned)e.b); break;
+		case 3: APPEND("%10u A+\r\n", us); break;
+		case 4: APPEND("%10u A-\r\n", us); break;
+		case 5: APPEND("%10u STALL %u us\r\n", us, (unsigned)e.x); break;
+		case 6: APPEND("%10u CODE $%04x\r\n", us, (unsigned)e.x); break;
+		case 7: APPEND("%10u HDOS (%u port B writes)\r\n", us, (unsigned)e.x); break;
+		// port B as seen by uploaded code; t in 2MHz cycles for precision.
+		// bits: 0 DATA in, 1 DATA out, 2 CLK in, 3 CLK out, 4 ATNA, 7 ATN in
+		case 8: APPEND("%10u   rd %02x  @%04x  cyc %u\r\n", us, (unsigned)e.a, (unsigned)e.x, (unsigned)e.t); break;
+		case 9: APPEND("%10u   WR %02x  @%04x  cyc %u\r\n", us, (unsigned)e.a, (unsigned)e.x, (unsigned)e.t); break;
+		}
+	}
+
+	u16 PC; u8 SP, A, X, Y, P;
+	m65c02.GetRegs(PC, SP, A, X, Y, P);
+	APPEND("\r\nDrive CPU at exit: PC=%04x A=%02x X=%02x Y=%02x SP=%02x P=%02x\r\n",
+		(unsigned)PC, (unsigned)A, (unsigned)X, (unsigned)Y, (unsigned)SP, (unsigned)P);
+	APPEND("\r\nPC jump targets, oldest first:\r\n");
+	count = diagTracePos < DIAG_TRACE ? diagTracePos : DIAG_TRACE;
+	start = diagTracePos - count;
+	for (i = 0; i < count; i++)
+		APPEND("%04x%s", (unsigned)diagTrace[(start + i) & (DIAG_TRACE - 1)], ((i & 15) == 15) ? "\r\n" : " ");
+
+	// Where the CPU is stuck: the code around PC (read through the drive's
+	// own memory map, so ROM shows as ROM), the VIAs and the SCSI bus.
+	{
+		u16 from = (u16)((PC & 0xfff0) - 0x80);
+		APPEND("\r\n\r\nMemory around PC ($%04x-$%04x):\r\n", (unsigned)from, (unsigned)(u16)(from + 0xff));
+		for (u32 a = 0; a < 0x100; a += 16)
+		{
+			APPEND("%04x:", (unsigned)(u16)(from + a));
+			for (u32 b = 0; b < 16; b++)
+			{
+				u16 ad = (u16)(from + a + b);
+				// don't touch I/O ($8000-$8FFF) - reads there have side effects
+				u8 v = (ad >= 0x8000 && ad < 0x9000) ? 0 : Read(ad);
+				APPEND(" %02x", (unsigned)v);
+			}
+			APPEND("\r\n");
+		}
+		APPEND("\r\nVIA U9 (SCSI)  regs 0-15:");
+		for (u32 r = 0; r < 16; r++) APPEND(" %02x", (unsigned)via9.Peek(r));
+		APPEND("\r\nVIA U10 (IEC)  regs 0-15:");
+		for (u32 r = 0; r < 16; r++) APPEND(" %02x", (unsigned)via10.Peek(r));
+		APPEND("\r\nPPI U11 out %02x %02x %02x  in %02x %02x %02x   LEDs %02x\r\n",
+			(unsigned)i8255a_o[0], (unsigned)i8255a_o[1], (unsigned)i8255a_o[2],
+			(unsigned)i8255a_i[0], (unsigned)i8255a_i[1], (unsigned)i8255a_i[2], (unsigned)LEDs);
+		APPEND("SCSI state %u target %u lun %u cmd %02x status %u req %u ack %u bsyo %u bsyi %u sel %u cd %u io %u msg %u atn %u rst %u\r\n",
+			(unsigned)scsi.state, (unsigned)scsi.target, (unsigned)scsi.lun, (unsigned)scsi.command,
+			(unsigned)scsi.status, (unsigned)scsi.req, (unsigned)scsi.ack, (unsigned)scsi.bsyo,
+			(unsigned)scsi.bsyi, (unsigned)scsi.sel, (unsigned)scsi.cd, (unsigned)scsi.io,
+			(unsigned)scsi.msg, (unsigned)scsi.atn, (unsigned)scsi.rst);
+		APPEND("SCSI address %u blocks %u seq %u cmd_buf %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\r\n",
+			(unsigned)scsi.address, (unsigned)scsi.blocks, (unsigned)scsi.seq,
+			scsi.cmd_buf[0], scsi.cmd_buf[1], scsi.cmd_buf[2], scsi.cmd_buf[3], scsi.cmd_buf[4],
+			scsi.cmd_buf[5], scsi.cmd_buf[6], scsi.cmd_buf[7], scsi.cmd_buf[8], scsi.cmd_buf[9]);
+	}
+
+	// GEOS' format command jumped to $0C7C - show that page too
+	APPEND("\r\nDrive RAM $0C00-$0CFF:\r\n");
+	for (u32 a = 0x0c00; a < 0x0d00; a += 16)
+	{
+		APPEND("%04x:", (unsigned)a);
+		for (u32 b = 0; b < 16; b++)
+			APPEND(" %02x", (unsigned)ram[a + b]);
+		APPEND("\r\n");
+	}
+
+	APPEND("\r\n\r\nDrive RAM $0000-$08FF:\r\n");
+	for (u32 a = 0; a < 0x0900; a += 16)
+	{
+		APPEND("%04x:", (unsigned)a);
+		for (u32 b = 0; b < 16; b++)
+			APPEND(" %02x", (unsigned)ram[a + b]);
+		APPEND("\r\n");
+	}
+	#undef APPEND
+
+	if (n > (int)sizeof(text) - 1)
+		n = (int)sizeof(text) - 1;
+
+	FIL fp;
+	UINT written = 0;
+	if (f_open(&fp, filename, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+		return false;
+	FRESULT res = f_write(&fp, text, (UINT)n, &written);
+	f_close(&fp);
+	return res == FR_OK && written == (UINT)n;
+}
+#endif
 
 bool PiCMDHD::SetROM(const unsigned char* data, unsigned size)
 {
@@ -455,6 +659,13 @@ void PiCMDHD::SetSwap9Button(bool pressed)
 		UpdateButtonInputs();
 	}
 }
+#if defined (__CIRCLE__)
+// specific interface to enable Pi1541 distinguish IEC_Bus classes (for now)
+bool PiCMDHD::GetPI_Atn(void) { return IEC_Bus::GetPI_Atn(); }
+bool PiCMDHD::GetPI_Data(void) { return IEC_Bus::GetPI_Data(); }
+bool PiCMDHD::GetPI_Clock(void) { return IEC_Bus::GetPI_Clock(); }
+bool PiCMDHD::GetPI_SRQ(void) { return IEC_Bus::GetPI_SRQ(); }
+#endif
 
 void PiCMDHD::Reset()
 {
@@ -487,6 +698,7 @@ void PiCMDHD::Reset()
 	i8255a_i[2] = 0xe3;
 	scsi_dir = 0;
 	fastSerialDirection = FAST_SERIAL_DIR_IN;
+	ResetFastSerialOut();
 	virtualButtonMask = 0;
 	virtualButtonCountdown = 0;
 
@@ -701,7 +913,33 @@ u8 PiCMDHD::Read(u16 address)
 		case 0x1: // 0x81xx U10
 			reg = address & 15;
 			if (reg == VIA_REG_ORB)
+			{
 				IEC_Bus::SampleIECInsNow();	// event-driven DATA/CLOCK sample, see iec_bus.h
+#if defined (DEBUG_FAST_SERIAL)				
+				if (diagInRam)
+				{
+					// diagnostics: what uploaded turbo code reads on port B,
+					// logged when it changes (polling loops would flood it)
+					value = via10.Read(reg);
+					if (value != diagLastOrbRead)
+					{
+						diagLastOrbRead = value;
+						DiagLog(8, value, 0, m65c02.GetPC());
+					}
+					return value;
+				}
+#endif				
+			}
+			if (reg == VIA_REG_SR)
+			{
+				u8 mode = via10.GetShiftMode();
+				value = via10.Read(reg);
+#if defined (DEBUG_FAST_SERIAL)				
+				diagSrReads[mode]++;
+				DiagLog(1, value, mode, 0);
+#endif				
+				return value;
+			}
 			return via10.Read(reg);
 		case 0x4: // 0x84xx U9
 		case 0x5: // 0x85xx U9
@@ -834,7 +1072,33 @@ void PiCMDHD::Write(u16 address, u8 value)
 		{
 		case 0x0: // 0x80xx U10
 		case 0x1: // 0x81xx U10
-			via10.Write(address & 15, value);
+			reg = address & 15;
+			if (reg == VIA_REG_SR)
+			{
+				// A byte to send by fast serial; see Update. Bit 7 goes on
+				// DATA straight away, the SR write restarts the shift clock
+				// high, and SRQ follows it from now on.
+				txByte = value;
+				txBit = 0;
+				txDelay = 0;
+				txArmed = true;
+				txClockStarted = false;
+				txLastClock = true;
+#if defined (DEBUG_FAST_SERIAL)				
+				diagSrWrites[via10.GetShiftMode()]++;
+				DiagLog(2, value, via10.GetShiftMode(), 0);
+#endif				
+			}
+#if defined (DEBUG_FAST_SERIAL)			
+			else if (reg == 11)		// ACR
+				diagAcr[(value >> 2) & 7]++;
+			else if (reg == VIA_REG_ORB && diagInRam)
+			{
+				diagOrbWrites++;
+				DiagLog(9, value, 0, m65c02.GetPC());
+			}
+#endif			
+			via10.Write(reg, value);
 			break;
 		case 0x4: // 0x84xx U9
 		case 0x5: // 0x85xx U9
@@ -913,16 +1177,95 @@ void PiCMDHD::Update()
 	// Fast serial via U10's shift register. PB5 sets the buffer direction.
 	if (fastSerialDirection == FAST_SERIAL_DIR_OUT)
 	{
-		// CB2 (data) is sent to DATA, CB1 (shift clock) is sent to SRQ.
-		IEC_Bus::SetFastSerialData(!via10.GetShiftDataOut());	// Communication on fast serial is done after the inverter.
-		IEC_Bus::SetFastSerialSRQ(via10.GetShiftClockOut());
+		// CB1 (the shift clock) goes to SRQ, the bits to DATA.
+		//
+		// Worked out on a real C128 by reading a known directory back with
+		// GET#, which showed exactly where the C128 takes each bit:
+		//  - SRQ follows CB1: low while CB1 is low, released while it is
+		//    high, and released while no byte is being sent. A stray edge
+		//    ahead of a byte is taken as its first bit, so SRQ only follows
+		//    the clock once that byte has been written to the SR (between
+		//    bytes HDOS reads the SR in shift-in mode, which restarts the
+		//    VIA's bit count, and then selects T2 shift-out - so the clock
+		//    can start running on the old SR contents before the new byte is
+		//    written).
+		//  - The C128 takes DATA on SRQ's rising edge. DATA changing on that
+		//    edge raced (mostly (byte << 1) | bit 0); DATA changing just after
+		//    the falling edge - the 6522's own CB2 timing, one cycle after
+		//    the fall - came in one bit late. So each bit goes on DATA a
+		//    quarter of a period after the falling edge, clear of both, and
+		//    bit 7 as soon as the byte is written.
+		// txByte/txBit follow the VIA's shift register for that reason
+		// instead of using CB2 directly.
+		const u8 TX_DELAY = 3;	// 2MHz cycles after the fall; HDOS's T2 = 5 gives a 14 cycle period
+		bool clock = via10.GetShiftClockOut();
+		if (txLastClock && !clock)
+		{
+			if (txClockStarted)		// the first fall comes before bit 7 is due
+				txDelay = TX_DELAY;
+			txClockStarted = true;
+		}
+		txLastClock = clock;
+		if (txDelay && --txDelay == 0 && txBit < 7)
+			txBit++;
+
+		bool bit = ((txByte << txBit) & 0x80) != 0;
+		IEC_Bus::SetFastSerialData(!bit);				// true = pull DATA low
+		IEC_Bus::SetFastSerialSRQ(txArmed && !clock);	// true = pull SRQ low
 	}
 	else
 	{
-		// DATA is sent to CB2, SRQ is sent to CB1.
-		via10.InputCB2(!IEC_Bus::GetPI_Data());	// Communication on fast serial is done before the inverter.
-		via10.InputCB1(IEC_Bus::GetPI_SRQ());
+		// DATA is sent to CB2, SRQ is sent to CB1, both as they are on the
+		// bus. GetPI_Data() and GetPI_SRQ() are true when the line is low.
+		//
+		// CB1 used to be given GetPI_SRQ() as it stands, i.e. the inverted
+		// clock, and the VIA shifted in on CB1's falling edge; the two
+		// mistakes cancelled out. With the shift edge corrected to the data
+		// sheet's rising edge the inverted clock made the VIA sample DATA
+		// exactly where the C128's CIA changes it (bit-level diagnostics on
+		// real hardware: DATA pin 55 read as 54, 33 as 3b).
+		via10.InputCB2(!IEC_Bus::GetPI_Data());
+		via10.InputCB1(!IEC_Bus::GetPI_SRQ());
 	}
+
+#if defined (DEBUG_FAST_SERIAL)
+	// Diagnostics: drive CPU jumps, uploaded code (M-W/M-E, e.g. GEOS and
+	// Wheels turbo routines in drive RAM) starting and ending, and ATN.
+	diagCycles++;
+	{
+		u16 pc = m65c02.GetPC();
+		if (pc != diagPrevPC && pc != (u16)(diagPrevPC + 1) && pc != (u16)(diagPrevPC + 2) && pc != (u16)(diagPrevPC + 3))
+			diagTrace[diagTracePos++ & (DIAG_TRACE - 1)] = pc;
+		diagPrevPC = pc;
+
+		// GetPC() can show an operand or I/O address part way through an
+		// instruction, so only RAM code ($0300-$07FF) or ROM ($C000+) count
+		// as a change of where the drive is running.
+		bool inRam = diagInRam;
+		if (pc >= 0x0300 && pc < 0x0800)
+			inRam = true;
+		else if (pc >= 0xC000)
+			inRam = false;
+		if (inRam != diagInRam)
+		{
+			diagInRam = inRam;
+			if (inRam)
+			{
+				diagOrbWrites = 0;
+				DiagLog(6, 0, 0, pc);
+			}
+			else
+				DiagLog(7, 0, 0, diagOrbWrites);
+		}
+
+		bool atn = IEC_Bus::GetPI_Atn();
+		if (atn != diagLastAtn)
+		{
+			diagLastAtn = atn;
+			DiagLog(atn ? 3 : 4, 0, 0, 0);
+		}
+	}
+#endif
 
 	// Installation mode holds SWAP8+SWAP9 virtually for a while after reset.
 	if (virtualButtonCountdown)

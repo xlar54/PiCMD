@@ -18,9 +18,17 @@
 
 #ifndef M6522_H
 #define M6522_H
-
+#if !defined (__CIRCLE__)
 #include "ioport.h"
+#else
+#include "IOPort.h"
+#endif
 #include "m65c02.h"
+
+#if defined (__CIRCLE__)
+namespace CMD_6522
+{
+#endif /* defined (__CIRCLE__) */
 
 class m6522
 {
@@ -233,6 +241,14 @@ FCR/PCR
 	inline bool GetShiftClockOut() const { return cb1OutputShiftClock != 0; }
 	inline bool GetShiftDataOut() const { return cb2Shift != 0; }
 	inline unsigned char GetShiftMode() const { return (auxiliaryControlRegister & ACR_SHIFTREG_CTRL) >> 2; }
+
+	// In the timer 2 shift modes the CB1 clock only runs while there are bits
+	// left to shift. Once the 8th bit is out the clock finishes its last
+	// rising edge (the one the receiver samples that bit on) and then stays
+	// high until the SR is accessed again. It used to keep toggling at the T2
+	// rate forever, so after one fast serial byte the drive went on clocking
+	// SRQ - two million edges in one probe - and the C128 hung.
+	inline bool ShiftClockRunning() const { return bitsShiftedSoFar < 8 || !cb1OutputShiftClock; }
 private:
 	inline unsigned char ReadPortB()
 	{
@@ -387,5 +403,7 @@ private:
 	unsigned char cb2Shift;  // version of cb2 controlled by the shift register
 	bool cb1OutputShiftClockPositiveEdge;
 };
-
+#if defined (__CIRCLE__)
+} // namespace CMD_6522
+#endif /* defined (__CIRCLE__) */
 #endif

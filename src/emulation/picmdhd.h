@@ -36,6 +36,14 @@
 #include "i8255a.h"
 #include "rtc72421.h"
 #include "scsi.h"
+#if defined (__CIRCLE__)
+#if !defined (PI1541BUILD)
+#include "iec_bus.h"
+using namespace CMD_6522;
+using namespace CMD;
+/* #define DEBUG_FAST_SERIAL */
+#endif
+#endif
 
 class PiCMDHD
 {
@@ -123,6 +131,14 @@ public:
 	bool IsWriteProtectLEDOn() const { return (LEDs & 0x80) == 0; }
 	// bit 5 of the latch is not an indicator; it write enables RAM above $8000.
 
+#if defined (__CIRCLE__)	
+	// specific interface to enable Pi1541 distinguish IEC_Bus classes (for now)
+	bool GetPI_Atn(void);
+	bool GetPI_Data(void);
+	bool GetPI_Clock(void);
+	bool GetPI_SRQ(void);
+#endif
+
 	// Rough head position for the display, 0-199 like VICE's track indicator.
 	unsigned GetHeadPosition() const { return headPosition; }
 
@@ -143,6 +159,51 @@ public:
 	scsi_context_t scsi;
 
 	unsigned fastSerialDirection;
+
+	// Fast serial output (see Update): the byte being sent, which bit of it
+	// is on DATA, and the cycles until the next one goes there.
+	u8 txByte;
+	u8 txBit;
+	u8 txDelay;
+	bool txArmed;			// SR written since the buffer turned to output
+	bool txLastClock;		// shift clock (CB1) on the previous cycle
+	bool txClockStarted;	// this byte's first falling edge has gone by
+#if defined (DEBUG_FAST_SERIAL)
+	// Diagnostics: a timeline written to picmd-diag.txt when emulation is
+	// left with the exit button. Types: 1 SR read, 2 SR write, 3 ATN on,
+	// 4 ATN off, 5 stall (x = us), 6 drive runs uploaded code (x = PC),
+	// 7 back in HDOS (x = U10 port B writes made by that code).
+	struct DiagEntry { u8 type, a, b; u32 t; u32 x; };
+	static const u32 DIAG_EVENTS = 4096;	// power of two
+	static const u32 DIAG_TRACE = 256;		// power of two
+	DiagEntry diagEvents[DIAG_EVENTS];
+	u32 diagEventPos;
+	u32 diagCycles;
+	u16 diagTrace[DIAG_TRACE];
+	u32 diagTracePos;
+	u16 diagPrevPC;
+	bool diagLastAtn;
+	bool diagInRam;
+	u32 diagOrbWrites;
+	u8 diagLastOrbRead;
+	u32 diagAcr[8];
+	u32 diagSrReads[8];
+	u32 diagSrWrites[8];
+	u32 diagDirOut;
+	u32 diagDirIn;
+	u32 diagHalfTicks;	// CMDHDHalfCycle pacing on (1) or off (0)
+	u32 diagLoops;		// emulation loops (microseconds)
+	u32 diagOverruns;	// loops that took longer than a microsecond
+	u32 diagSpinPerUs;	// pacing calibration: busy-wait iterations per us
+	u32 diagPollPerUs;	// ...and system timer polls per us
+	u32 diagSpinNs;		// current wait before cycle 2
+	u32 diagBaseNs;
+	u32 diagTimingFix;	// CMDHDTimingFix on
+	u32 diagCatchups;	// short overruns caught up		// measured loop work without the wait
+	void DiagReset();
+	void DiagLog(u8 type, u8 a, u8 b, u32 x);
+	bool DiagWrite(const char* filename);
+#endif
 
 	// SCSI glue state (mirrors cmdhd_context_t in VICE)
 	u8 LEDs;			// U20 latch
@@ -165,6 +226,7 @@ private:
 
 	void FindBaseLBA();
 	void UpdateButtonInputs();
+	void ResetFastSerialOut();
 
 	ScsiImage disk[SCSI_MAX_DISKS];
 
