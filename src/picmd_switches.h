@@ -30,4 +30,10 @@
 #define PICMD_EMMC_WAIT_DIAGNOSTICS 0
 #endif
 
+// Pi 3 diagnostic: reuse the pacing timer samples and report at eject.
+// Counter updates perturb loop timing; this is not a passive logic analyzer.
+#ifndef PICMD_LOOP_DIAGNOSTICS
+#define PICMD_LOOP_DIAGNOSTICS 0
+#endif
+
 #endif

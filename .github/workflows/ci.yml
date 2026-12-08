@@ -62,6 +62,11 @@ jobs:
               -DPICMD_PORT_READ_SAMPLE=1 -DPICMD_FAST_SERIAL_PUSH=1
               -DPICMD_EMMC_WAIT_DIAGNOSTICS=1 -DPICMD_EMMC_FAST_POLL=1
           - rasppi: 3
+            profile: loop-diagnostics
+            defines: >-
+              -DPICMD_PORT_READ_SAMPLE=1 -DPICMD_LOOP_DIAGNOSTICS=1
+              -DPICMD_EMMC_WAIT_DIAGNOSTICS=1
+          - rasppi: 3
             profile: legacy
             defines: >-
               -DPICMD_SECOND_SAMPLE=0 -DPICMD_VIA_IDLE_SKIP=0

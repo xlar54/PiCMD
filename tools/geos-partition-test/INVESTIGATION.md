@@ -1,0 +1,178 @@
+# September 26, 2026: intermittent H read discrepancies
+
+## Hardware evidence already supplied
+
+- T photograph: 463 complete sweeps, 118,254 reads, no changed reads/bytes or
+  reported I/O errors. T uses ordinary IEC G-P commands.
+- First H photograph: 39,854 counted reads, eight changed reads, eight changed
+  bytes, no reported I/O errors and zero OR-$03 matches. First mismatch:
+  partition 10, offset 178, expected $66, received $A6.
+- Second H run: user reported roughly 29,000 reads without differences.
+  The subsequently supplied photograph was T, so no final second-H total is
+  established. Do not discard the first H failures or ask to repeat T as proof
+  that H passed.
+
+The pre-installation WHEELS64 D81 backup has `GEOS format V1.1` at header offsets
+173 through 188. Byte 178 is the lowercase `f`, $66. This is fixed signature
+data, not a timestamp, free-block counter, or partition name.
+
+## Transfer-code finding
+
+The CMD GEOS support module available through cmd-utils `hdimage.system_payloads`
+contains the same $0372/$0375 strobe loop described in PR #19. Executing its
+byte-send routine from $0368 with input $66 in py65 produced these VIA writes:
+
+| STA address | Cycles since entry | VIA value |
+|---|---:|---:|
+| $037A | 27 | $09 |
+| $0384 | 42 | $02 |
+| $0390 | 62 | $09 |
+| $039C | 80 | $02 |
+
+Ignoring unrelated port pins, each symbol carries one bit via inverted CLOCK
+(PB3) and the next via inverted DATA (PB1). The decoded pairs are 2, 1, 2, 1,
+which assemble low pair first to $66. If the last sampling instant instead
+observes the preceding $09 output, the pairs become 2, 1, 2, 2: exactly $A6.
+
+This demonstrates a **compatible timing failure**, not a confirmed cause.
+It also explains why the old OR-$03 counter alone cannot classify this error:
+the observed XOR difference is $C0, affecting the last pair, not the first.
+There is no need for SRQ shift-register output in this routine: all four
+symbols are written through the VIA's port B. Turning on the fast-serial push
+experiment therefore does not directly address this sender.
+
+## What has and has not been established
+
+The H loop is read-only and compares a header copied from its first read. There
+is no intentional update to the signature byte. The compiled application catches
+both injected $45->$47 and $66->$A6 changes in the emulator. This excludes neither
+hardware-only test issues nor memory corruption on the Commodore.
+
+PiCMD pushes port-B output changes immediately, but executes two CPU cycles per
+1 MHz loop and paces after both. The extra sample is between CPU steps, not a
+separately clocked half-microsecond boundary. Timing jitter, delayed strobe
+recognition, or a delayed later output transition remain plausible; their cause
+cannot be identified from one saved mismatch. No firmware timing change has
+been made based solely on this evidence.
+
+## Version 1.1 capture
+
+H now preserves the first eight differing bytes and read numbers, snapshots the
+returned header before comparison, checks duplicated reference RAM, and retries
+each bad read immediately. Retry counts are separate from ordinary read counts.
+Tests execute the compiled application with simulated GEOS calls and cover
+clean, still-mismatched, and I/O-failed retries plus the exact hardware byte pair.
+
+Use the same firmware/options and WHEELS64 partition. Capture the summary and
+failure-detail pages after a few failures. Repeated recovery on the next read
+would support a transient problem. The RAM guard or a persistent retry failure
+would require different investigation. None of these observations alone proves
+which hardware component is responsible.
+
+Version 1.1 was subsequently installed in WHEELS64 (partition 10), as both
+`Partition Test` and `PTEST.CVT`, with a partition backup and full read-back
+verification. Firmware SHA-256 remained
+`ABF84078017658F1CFB085C744F99920B6F7AD11C652435480A941060F2E40E4`.
+Before installation, all 819,200 bytes of the returned WHEELS64 partition
+matched the version-1.0 post-installation snapshot. Thus no persistent change
+to this partition was found after the reported test runs. This does not isolate
+the cause of the transient H discrepancies.
+
+## Port-read result and loop diagnostics
+
+The port-read variant (kernel SHA-256
+`1ACEE8D9C54D2E31A660DC29EFFDFEBFE6FD2E11E3E48B5DED4775C81CCEFF25`)
+was installed before a reported failure: read 492, normalized-header offset 145, $68->$A8; the immediate
+retry matched and the reference guard was unchanged. Offset 145 is the `h`
+in `wheels64`. This does not establish comparative error rates, because total
+run lengths and repetitions are insufficient. The user subsequently confirmed
+the Pi had not been power-cycled after replacement: the running firmware for
+that report is unknown, so it is NOT a validated port-read experiment.
+
+The next build adds `PICMD_LOOP_DIAGNOSTICS=1`, preserving the port-read and
+EMMC diagnostic switches. The production default remains zero. It reuses the
+existing Pi 3 pacing timestamps, counts loops longer than one microsecond, and
+separates iterations that execute the 256-iteration housekeeping tick. It also
+counts the subset whose starting PC is $0372-$039F, the known sender window.
+Statistics reset when the emulation loop starts. Guest resets do not clear
+them; iterations that exit early to reset are not counted.
+
+At eject, existing opt-in `CMDHDEjectLog=1` adds `LOOP` and `PC0372_039F` lines
+to `PICMD-EJECT.LOG`. `house=0` is an ordinary iteration; `house=1` includes
+housekeeping. Each line reports loops, over_1us, max_us and the starting PC of
+the maximum-duration loop. Read the log after stopping H and ejecting the image
+with the existing button/keyboard procedure. No log writes occur in the timing
+loop. A new eject overwrites the old report, as before.
+
+Limitations: these counters add work, so the measured failure rate is not a
+passive baseline. Timer resolution is one microsecond, and statistics work
+after a sample contributes to the next measured interval. The address subset
+is a heuristic, not verification of the code currently loaded at that address.
+A maximum PC locates an iteration, not the exact instruction responsible for
+the delay. This measures gross loop stalls, not the precise physical GPIO
+transition time; a clean report cannot rule out fractional-microsecond jitter
+or electrical effects. It is a diagnostic build, not a claimed timing fix.
+
+## Confirmed cold-boot timing report
+
+The first returned report lacked all LOOP lines. The user confirmed proper
+image eject but no Pi power-cycle after replacement. After an explicit cold
+boot, kernel `73F8088E...` produced the expected report. The two captured H
+errors were read 55935 / offset 176 / $53->$4F and read 59261 / offset 155 /
+$A0->$80. Both retries matched; the reference guard was unchanged. Total H
+passes were reported as about 69000, not an exact photographed total.
+
+Preserved log: `target/loopdiag-coldboot-20260927/PICMD-EJECT.LOG`.
+
+- Ordinary: 15,706,240,755 iterations, 2,920 over one microsecond;
+  maximum 81,367 us, starting PC $F0A8.
+- Housekeeping: 61,593,101 iterations, 372 over one microsecond;
+  maximum 3 us, starting PC $DF55.
+- Both classic sender-window counters: zero iterations.
+- Detach: zero lost sectors/write errors. EMMC: zero timeouts, max 3252 us.
+
+No link between those aggregate stalls and either failed read is established.
+In particular, the 81 ms maximum cannot be attributed to SD latency or the
+GEOS transfer from these counters alone.
+
+Investigation of the user's existing WHEELS64 partition found the uploaded
+drive code in SYSTEM1. Its nibble table is at $051F; byte sending starts at
+$054F, strobe polling is $0567/$056A, and port writes are $056F, $057A, $0587,
+$0592. It uses an RTS delay at $0647. Therefore the original diagnostic watched
+the wrong addresses for this Wheels routine. SYSTEM1 was extracted into the
+ignored target capture folder; no proprietary binary is committed.
+
+## Fast-serial DATA overwrite counter
+
+The transfer-code finding above notes that this sender writes all four symbols
+through port B, so `PICMD_FAST_SERIAL_PUSH` — which only changes *when* a pin is
+pushed — does not address it. That remains true. A separate mechanism was not
+considered there, and is now measured.
+
+`PortB_OnPortOut` ends with `DataSetToOut = VIA_Data`, so PB1 decides DATA. But
+while PB5 points the fast serial buffer out, `PiCMDHD::Update()` calls
+`IEC_Bus::SetFastSerialOutputs()` every cycle, and that assigns `DataSetToOut`
+outright. On the real drive the shift register's CB2 output and PB1 are both
+open collector onto DATA and therefore OR on the wire; an assignment instead
+discards PB1 whenever the two disagree. PR #22 (pottendo/F1relight) changes this
+to `DataSetToOut = VIA_Data || value` for exactly that reason.
+
+Whether that applies to this sender depends on something not yet observed: does
+the drive hold the buffer out while the port B sender runs? `FASTSERIAL_DATA` in
+the eject log answers it. `calls=0` means the buffer never pointed out during
+the run and this mechanism is not involved. `overwrites=0` means it did but the
+two never disagreed. `overwrites>0` means PB1's level really was discarded while
+sending, which is a compatible timing failure for the observed single-symbol
+corruption — not a demonstration that it caused any particular bad byte.
+
+The counter changes nothing that is driven; the assignment is untouched. It is
+compiled only under `PICMD_LOOP_DIAGNOSTICS`, whose production default stays
+zero. A short run is enough for `calls`; a mismatch is not required.
+
+Diagnostic v2 changes only the address classification/report label, adding
+$054F-$059F and $0647-$0648 alongside the classic window. Its `SENDER_V2` rows
+must have nonzero iteration counts before interpreting them as sender timing.
+These addresses come from the disk binary; actual use still requires observing
+them at runtime. A short H run (~1000 reads), followed by PiCMD eject and power
+off, is sufficient for this coverage check. There is no need to wait for a
+mismatch. The clock, sampling mode and housekeeping behavior are unchanged.

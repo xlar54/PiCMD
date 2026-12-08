@@ -44,6 +44,10 @@ bool IEC_Bus::VIA_Clock = false;
 bool IEC_Bus::sampledDataSetToOut = false;
 bool IEC_Bus::sampledAtnaDataSetToOut = false;
 bool IEC_Bus::sampledClockSetToOut = false;
+#if PICMD_LOOP_DIAGNOSTICS
+FastSerialDataStats cmdFastSerialData;
+#endif
+
 bool IEC_Bus::DataSetToOut = false;
 bool IEC_Bus::AtnaDataSetToOut = false;
 bool IEC_Bus::ClockSetToOut = false;
