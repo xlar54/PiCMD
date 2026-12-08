@@ -984,6 +984,7 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 
 #if PICMD_LOOP_DIAGNOSTICS
 	cmdLoopTiming.Reset();
+	cmdFastSerialData.Reset();
 #endif
 
 

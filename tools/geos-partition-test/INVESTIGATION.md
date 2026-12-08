@@ -142,6 +142,33 @@ $0592. It uses an RTS delay at $0647. Therefore the original diagnostic watched
 the wrong addresses for this Wheels routine. SYSTEM1 was extracted into the
 ignored target capture folder; no proprietary binary is committed.
 
+## Fast-serial DATA overwrite counter
+
+The transfer-code finding above notes that this sender writes all four symbols
+through port B, so `PICMD_FAST_SERIAL_PUSH` — which only changes *when* a pin is
+pushed — does not address it. That remains true. A separate mechanism was not
+considered there, and is now measured.
+
+`PortB_OnPortOut` ends with `DataSetToOut = VIA_Data`, so PB1 decides DATA. But
+while PB5 points the fast serial buffer out, `PiCMDHD::Update()` calls
+`IEC_Bus::SetFastSerialOutputs()` every cycle, and that assigns `DataSetToOut`
+outright. On the real drive the shift register's CB2 output and PB1 are both
+open collector onto DATA and therefore OR on the wire; an assignment instead
+discards PB1 whenever the two disagree. PR #22 (pottendo/F1relight) changes this
+to `DataSetToOut = VIA_Data || value` for exactly that reason.
+
+Whether that applies to this sender depends on something not yet observed: does
+the drive hold the buffer out while the port B sender runs? `FASTSERIAL_DATA` in
+the eject log answers it. `calls=0` means the buffer never pointed out during
+the run and this mechanism is not involved. `overwrites=0` means it did but the
+two never disagreed. `overwrites>0` means PB1's level really was discarded while
+sending, which is a compatible timing failure for the observed single-symbol
+corruption — not a demonstration that it caused any particular bad byte.
+
+The counter changes nothing that is driven; the assignment is untouched. It is
+compiled only under `PICMD_LOOP_DIAGNOSTICS`, whose production default stays
+zero. A short run is enough for `calls`; a mismatch is not required.
+
 Diagnostic v2 changes only the address classification/report label, adding
 $054F-$059F and $0647-$0648 alongside the classic window. Its `SENDER_V2` rows
 must have nonzero iteration counts before interpreting them as sender timing.

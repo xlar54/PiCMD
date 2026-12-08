@@ -22,6 +22,7 @@
 #include "defs.h"
 #include "debug.h"
 #include "m6522.h"
+#include "looptiming.h"
 
 #include "rpi-gpio.h"
 #include "rpihardware.h"
@@ -696,6 +697,11 @@ public:
 		// Compare the shared flags: a slow-port write during Step() may have
 		// changed DATA since the previous fast-serial update.
 		bool changed = DataSetToOut != data || SRQSetToOut != srq;
+#endif
+#if PICMD_LOOP_DIAGNOSTICS
+		// Counting only; the overwrite below is unchanged. See
+		// FastSerialDataStats for how to read the result.
+		cmdFastSerialData.Observe(data, VIA_Data);
 #endif
 		DataSetToOut = data;
 		SRQSetToOut = srq;

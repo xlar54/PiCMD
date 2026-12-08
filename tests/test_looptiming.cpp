@@ -39,4 +39,23 @@ void RunLoopTimingTests()
     s.Reset();
     CHECK_EQ(s.bucket[0].loops, 0);
     CHECK_EQ(s.bucket[1].geosMaxUs, 0);
+
+    FastSerialDataStats f = {};
+    TEST_CASE("fast serial DATA overwrite counts only when PB1 disagrees");
+    // Shift register drives DATA the same way PB1 already does: the overwrite
+    // happens but discards nothing, so it must not be reported as a loss.
+    f.Observe(true, true);
+    f.Observe(false, false);
+    CHECK_EQ(f.calls, 2);
+    CHECK_EQ(f.overwrites, 0);
+    // Now they disagree - this is the case that throws PB1 away.
+    f.Observe(true, false);
+    f.Observe(false, true);
+    CHECK_EQ(f.calls, 4);
+    CHECK_EQ(f.overwrites, 2);
+
+    TEST_CASE("fast serial counters reset with the run");
+    f.Reset();
+    CHECK_EQ(f.calls, 0);
+    CHECK_EQ(f.overwrites, 0);
 }

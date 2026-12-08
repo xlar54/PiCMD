@@ -714,6 +714,14 @@ void PiCMDHD::Eject()
 					(unsigned)b.geosMaxUs, (unsigned)b.geosMaxPC);
 				if (n > 0 && (unsigned)n < sizeof(line)) f_write(&report, line, (UINT)n, &written);
 			}
+			// calls=0 means the drive never pointed the fast serial buffer out,
+			// so the DATA overwrite never happened. overwrites>0 means PB1's
+			// level was discarded while sending. See FastSerialDataStats.
+			n = snprintf(line, sizeof(line),
+				"FASTSERIAL_DATA calls=%llu overwrites=%llu\r\n",
+				(unsigned long long)cmdFastSerialData.calls,
+				(unsigned long long)cmdFastSerialData.overwrites);
+			if (n > 0 && (unsigned)n < sizeof(line)) f_write(&report, line, (UINT)n, &written);
 #endif
 			f_close(&report);
 		}
