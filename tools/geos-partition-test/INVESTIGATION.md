@@ -227,3 +227,79 @@ These addresses come from the disk binary; actual use still requires observing
 them at runtime. A short H run (~1000 reads), followed by PiCMD eject and power
 off, is sufficient for this coverage check. There is no need to wait for a
 mismatch. The clock, sampling mode and housekeeping behavior are unchanged.
+
+## December 9, 2026: overnight run, and a uniform failure signature
+
+Kernel `F9DA22A8...` (loop diagnostics), cold booted, H run on WHEELS64 left
+running overnight. Screen: 44,900 passes / 44,900 reads, I/O errors 0, changed
+reads 1, changed bytes 1, `OR $03` 0, retry OK 1 / bad 0 / I/O 0, reference RAM
+guard unchanged. First (only) difference: partition 10, offset 0, `$28` -> `$A8`.
+Preserved log: `target/loopdiag-overnight-20261209/PICMD-EJECT.LOG`.
+
+```
+LOOP      house=0 loops=34240649025 over_1us=6076 max_us=81548 pc=f0a8
+SENDER_V2 house=0 loops=3177636103 over_1us=2069 max_us=2   pc=0569
+SENDER_V2 house=1 loops=12461028   over_1us=128  max_us=2   pc=0567
+FASTSERIAL_DATA calls=0 overwrites=0
+```
+
+34.2 billion 1MHz iterations is about 9.5 hours. One failure in 44,900 reads,
+and it recovered on the immediate retry, as every previous one has.
+
+### Every recorded failure is a one symbol lag
+
+Decoding each known expected/received pair into the GEOS turbo's four 2-bit
+symbols, low pair first (the assembly order established in the transfer-code
+finding above):
+
+| Capture | expected | received | symbols expected | symbols received | wrong |
+|---|---|---|---|---|---|
+| overnight, offset 0 | `$28` | `$A8` | 0,2,2,0 | 0,2,2,2 | 3 |
+| first H run, offset 178 | `$66` | `$A6` | 2,1,2,1 | 2,1,2,2 | 3 |
+| port-read run, offset 145 | `$68` | `$A8` | 0,2,2,1 | 0,2,2,2 | 3 |
+| coldboot, offset 176 | `$53` | `$4F` | 3,0,1,1 | 3,3,0,1 | 1,2 |
+| coldboot, offset 155 | `$A0` | `$80` | 0,0,2,2 | 0,0,0,2 | 2 |
+
+In every case each wrong symbol holds **the value of the symbol before it**, and
+the lag then persists to the end of the byte. Where a later symbol still reads
+correctly it is because the expected value happens to equal the lagged one, so
+those positions do not distinguish the two.
+
+This is a single mechanism, not five unrelated glitches: partway through a byte
+the drive's port B output starts arriving after the receiver samples it, so the
+receiver latches the previous output from that point on. It subsumes the earlier
+transfer-code finding, which predicted exactly this for the final symbol, and
+explains why the `OR $03` counter never matched - the differences are whole
+symbols, not low bits.
+
+It also rules out several alternatives. A corrupted buffer, a bad SD read or
+memory fault would not produce a lagged copy of the preceding symbol five times
+out of five; an electrical glitch on one line would not move a whole 2-bit
+symbol in step.
+
+### What the counters do and do not say
+
+2,069 ordinary sender-window iterations exceeded one microsecond, maximum 2us,
+against one failure. So a stall is plainly not sufficient on its own: it has to
+land in the window where a symbol transition is due, which the great majority
+of them evidently do not. The two numbers are consistent with that - one fatal
+coincidence per couple of thousand stalls - but consistency is not proof, and
+nothing here times a stall against the failing read.
+
+A 2us iteration on a loop paced to 1us means roughly one microsecond of lost
+time, against symbol gaps of 8-11us. That is not obviously enough to skip a
+whole symbol unless the receiver samples close behind the transition, so the
+budget does not yet add up on its own and should not be assumed.
+
+`FASTSERIAL_DATA calls=0` again, now over 34 billion iterations rather than
+100 reads. The fast serial overwrite is definitively not involved.
+
+### Bearing on PR #22
+
+PR #22 carries `CMDHDHalfCycle` (sub-microsecond pacing of the two 2MHz cycles
+within one 1MHz iteration) and `CMDHDTimingFix`, whose diagnostics report
+"short overruns caught up". Those target precisely the class of fault described
+above - time lost in one iteration pushing subsequent output late - and were
+developed independently against the C128 problem. The earlier assessment here
+treated them as redundant with the compile-time switches; on this evidence they
+are not, and they are the most directly relevant thing to try next.
