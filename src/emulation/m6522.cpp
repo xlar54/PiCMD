@@ -121,7 +121,9 @@ void m6522::InputCB1(bool value)
 		unsigned char ddr = portB.GetDirection();
 		latchedValueB = ((portB.GetInput() & ~ddr) | (portB.GetOutput() & ddr));
 		// test HANDSHAKE OUTPUT mode and if so auto clear
-		if ((functionControlRegister & (FCR_CB2_IO | FCR_CB2_OUTPUT_MODE1 | FCR_CB2_OUTPUT_MODE0)) == FCR_CB2_IO)
+		// (not while the shift register owns CB2 - it is shift data then)
+		if (GetShiftMode() == 0 &&
+			(functionControlRegister & (FCR_CB2_IO | FCR_CB2_OUTPUT_MODE1 | FCR_CB2_OUTPUT_MODE0)) == FCR_CB2_IO)
 			cb2 = false;
 		SetInterrupt(IR_CB1);
 	}
@@ -131,6 +133,17 @@ void m6522::InputCB1(bool value)
 // If CB2 is not set to an output then reads the CB2 line and stores the value in cb2
 void m6522::InputCB2(bool value)
 {
+	unsigned char shiftMode = GetShiftMode();
+
+	// In the shift in modes (001, 010, 011) the shift register owns CB2 and
+	// it is an input whatever the PCR says. Without this a PCR that leaves CB2
+	// programmed as an output froze cb2, and every shifted in bit was the same.
+	if (shiftMode >= 1 && shiftMode <= 3)
+	{
+		cb2 = value;
+		return;
+	}
+
 	if ((functionControlRegister & FCR_CB2_IO) == 0) // CB2 is an input?
 	{
 		if (cb2 != value && ((functionControlRegister & FCR_CB2_EDGE_TRIGGER_MODE) != 0) == value)
@@ -230,23 +243,35 @@ void m6522::Execute()
 
 		// In both modes the interrupt is only set once
 
-		if ((auxiliaryControlRegister & 0xc) == 4) // shift by timer 2?
+		if ((auxiliaryControlRegister & 0xc) == 4 && ShiftClockRunning()) // shift by timer 2?
 		{
 			cb1OutputShiftClockPositiveEdge = cb1OutputShiftClock;	// If positive edge we need to shift next phi2 so cache for one cycle
 			cb1OutputShiftClock = !cb1OutputShiftClock;
 		}
 
-		if (t2Latch == 0xff)
-			t2c.value--;
-
-		if ((t2TimedOutCount > 1) && t2c.bytes.h == 0)
+		if ((auxiliaryControlRegister & 0xc) == 4)
 		{
-			t2c.bytes.h = 0xff;
-			t2c.bytes.l = t2Latch + 2;
+			// Shift by timer 2: in these modes only T2's low byte counts, and
+			// the shift clock changes every N+2 cycles (N = T2 low latch),
+			// per the 6522 data sheet. Reloading with N gave N cycles, so the
+			// CMD HD sent fast serial bits ~40% too fast for the C128 at
+			// HDOS's N = 5 (2.5us half periods instead of 3.5us).
+			t2c.value = (unsigned short)(t2Latch + 2);
 		}
 		else
 		{
-			t2c.bytes.l = t2Latch;
+			if (t2Latch == 0xff)
+				t2c.value--;
+
+			if ((t2TimedOutCount > 1) && t2c.bytes.h == 0)
+			{
+				t2c.bytes.h = 0xff;
+				t2c.bytes.l = t2Latch + 2;
+			}
+			else
+			{
+				t2c.bytes.l = t2Latch;
+			}
 		}
 		t2LowTimedOut = false;
 	}
@@ -288,7 +313,7 @@ void m6522::Execute()
 					t2TimedOutCount++;
 					if ((auxiliaryControlRegister & 0xc) == 4) // shift by timer 2?
 					{
-						if (t2TimedOutCount > 1)
+						if (t2TimedOutCount > 1 && ShiftClockRunning())
 						{
 							cb1OutputShiftClockPositiveEdge = cb1OutputShiftClock;	// If positive edge we need to shift next phi2 so cache for one cycle
 							cb1OutputShiftClock = !cb1OutputShiftClock;
@@ -328,7 +353,10 @@ void m6522::Execute()
 			// Both CB1 and CB2 are controlled by peripheral control register.
 		break;
 		case 1:		// 001 = shift in by timer 2
-			if ((t2TimedOutCount > 2) && shiftClockPositiveEdge && !(bitsShiftedSoFar & 8))
+			// (This and 101 below were also gated on t2TimedOutCount > 2, which
+			// never becomes true while T2 reloads at 0 - so neither mode ever
+			// shifted a bit.)
+			if (shiftClockPositiveEdge && !(bitsShiftedSoFar & 8))
 			{
 				// should output cb1OutputShiftClock onto cb1
 				shiftRegister <<= 1;
@@ -355,7 +383,13 @@ void m6522::Execute()
 			// SHIFT REGISTER BUG not implemented
 			// In both the shift in and shift out modes a liming condition may occur when the 6522 does not detect the shift pulse.
 			// This no shift condition occurs when CB1 and phi2 are asynchronous and their edges coincide.
-			if (cb1Old && !cb1)	// Negitive edge
+			// Data is shifted in on the phi2 cycle following the POSITIVE going
+			// edge of CB1 (see the note at the top of this function, and the
+			// 6522 data sheet). A CIA sender changes its data on the falling edge
+			// of its clock, so the falling edge is the one place not to sample.
+			// (The CMD HD used to work around this by feeding CB1 an inverted SRQ;
+			// see PiCMDHD::Update.)
+			if (!cb1Old && cb1)	// Positive edge
 			{
 				if (!(bitsShiftedSoFar & 8))	// Shift register bug not implmented (would shift 9 bits?)
 				{
@@ -379,7 +413,7 @@ void m6522::Execute()
 			}
 		break;
 		case 5:		// 101 = shift out by timer 2
-			if ((t2TimedOutCount > 2) && shiftClockPositiveEdge && !(bitsShiftedSoFar & 8))
+			if (shiftClockPositiveEdge && !(bitsShiftedSoFar & 8))
 			{
 				cb2Shift = (shiftRegister & 0x80) != 0;
 				shiftRegister = (shiftRegister << 1) | cb2Shift;
@@ -481,8 +515,12 @@ unsigned char m6522::Read(unsigned int address)
 		break;
 		case SR:
 			value = shiftRegister;
-			if (interruptFlagRegister & IR_SR)
-				bitsShiftedSoFar = 0;
+			// Any read or write of the SR restarts the 8 bit counter on a real
+			// 6522, whether or not the SR flag was set. Resetting only when the
+			// flag was set left the counter part way through after a stray
+			// clock edge (every byte after that came out bit shifted), or stuck
+			// at 8 for good when the flag had been cleared through the IFR.
+			bitsShiftedSoFar = 0;
 			ClearInterrupt(IR_SR);
 		break;
 		case ACR:
@@ -648,7 +686,7 @@ void m6522::Write(unsigned int address, unsigned char value)
 		break;
 		case SR:
 			shiftRegister = value;
-			if (interruptFlagRegister & IR_SR) bitsShiftedSoFar = 0;
+			bitsShiftedSoFar = 0;	// always restarts the count - see the SR read
 			ClearInterrupt(IR_SR);
 			cb1OutputShiftClock = 1;
 			cb1OutputShiftClockPositiveEdge = false;

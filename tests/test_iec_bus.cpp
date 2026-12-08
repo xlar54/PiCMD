@@ -43,33 +43,52 @@ void RunIecTests()
 	IEC_Bus::ReadEmulationModeCMDHD(); CHECK(!IEC_Bus::IsReset());
 	IEC_Bus::VIA = &via; IEC_Bus::port = via.GetPortB();
 
-	TEST_CASE("fast output experiment orders DATA before SRQ for both polarities");
+	TEST_CASE("fast serial SRQ reaches the pin with the right polarity");
 	for (int invert = 0; invert < 2; ++invert)
 	{
 		IEC_Bus::SetInvertIECOutputs(invert != 0);
-		IEC_Bus::SetFastSerialOutputs(false, false);
+		IEC_Bus::SetFastSerialSRQ(false);
 		FakeGPIO::writes.clear();
-		IEC_Bus::SetFastSerialOutputs(true, true);
-#if PICMD_FAST_SERIAL_PUSH
-		CHECK_EQ(FakeGPIO::writes.size(), 3);
-		unsigned dataReg = invert ? ARM_GPIO_GPSET0 : ARM_GPIO_GPCLR0;
-		CHECK_EQ(FakeGPIO::writes[0].address, dataReg);
-		CHECK(FakeGPIO::writes[0].value & (1u << PIGPIO_OUT_DATA));
-		CHECK_EQ(FakeGPIO::writes.back().address, dataReg);
+		// Asserting SRQ drives the pin high through an inverting buffer and
+		// low through a non inverting one - the same mapping the periodic
+		// RefreshOutsCMDHD() uses.
+		IEC_Bus::SetFastSerialSRQ(true);
+		CHECK_EQ(FakeGPIO::writes.size(), 1);
+		CHECK_EQ(FakeGPIO::writes.back().address, invert ? ARM_GPIO_GPSET0 : ARM_GPIO_GPCLR0);
 		CHECK_EQ(FakeGPIO::writes.back().value, 1u << PIGPIO_OUT_SRQ);
-		IEC_Bus::SetFastSerialOutputs(false, false); // next 2 MHz cycle
-		CHECK_EQ(FakeGPIO::writes.size(), 6);
-		CHECK_EQ(FakeGPIO::writes.back().address, invert ? ARM_GPIO_GPCLR0 : ARM_GPIO_GPSET0);
-		CHECK_EQ(FakeGPIO::writes.back().value, 1u << PIGPIO_OUT_SRQ);
-		// A slow-port write changed the shared DATA flag during Step(). The
-		// subsequent fast output must restore the pin even if SRQ is unchanged.
-		via.GetPortB()->SetOutput(2);
 		FakeGPIO::writes.clear();
-		IEC_Bus::SetFastSerialOutputs(false, false);
-		CHECK(!FakeGPIO::writes.empty());
-#else
+		IEC_Bus::SetFastSerialSRQ(true);	// unchanged: must not touch the pin
 		CHECK(FakeGPIO::writes.empty());
-#endif
+		IEC_Bus::SetFastSerialSRQ(false);
+		CHECK_EQ(FakeGPIO::writes.back().address, invert ? ARM_GPIO_GPCLR0 : ARM_GPIO_GPSET0);
 	}
+
+	TEST_CASE("fast serial DATA ORs with PB1 instead of overwriting it");
+	IEC_Bus::SetInvertIECOutputs(true);
+	// PB1 asserted (VIA_Data true). The fast serial driver releasing its bit
+	// must NOT release DATA - on the real drive both pull it open collector.
+	via.GetPortB()->SetOutput(2);
+	CHECK(IEC_Bus::IsDataSetToOut());
+	IEC_Bus::SetFastSerialData(false);
+	CHECK(IEC_Bus::IsDataSetToOut());
+	// With PB1 released, the fast serial bit alone decides DATA.
+	via.GetPortB()->SetOutput(0);
+	IEC_Bus::SetFastSerialData(true);
+	CHECK(IEC_Bus::IsDataSetToOut());
+	IEC_Bus::SetFastSerialData(false);
+	CHECK(!IEC_Bus::IsDataSetToOut());
+
+	TEST_CASE("EndFastSerialOut hands DATA back to PB1 and releases SRQ");
+	via.GetPortB()->SetOutput(2);		// PB1 asserted
+	IEC_Bus::SetFastSerialSRQ(true);
+	IEC_Bus::EndFastSerialOut();
+	CHECK(IEC_Bus::IsDataSetToOut());	// still PB1's
+	FakeGPIO::writes.clear();
+	IEC_Bus::SetFastSerialSRQ(true);	// SRQ was genuinely released, so this moves it
+	CHECK(!FakeGPIO::writes.empty());
+	via.GetPortB()->SetOutput(0);
+	IEC_Bus::EndFastSerialOut();
+	CHECK(!IEC_Bus::IsDataSetToOut());
+
 	IEC_Bus::VIA = 0; IEC_Bus::port = 0;
 }
