@@ -169,6 +169,57 @@ The counter changes nothing that is driven; the assignment is untouched. It is
 compiled only under `PICMD_LOOP_DIAGNOSTICS`, whose production default stays
 zero. A short run is enough for `calls`; a mismatch is not required.
 
+### Result: the overwrite does not occur (December 8, 2026)
+
+Kernel `F9DA22A8...`, cold booted, H run of about 100 reads on WHEELS64
+(partition 10), no mismatches. Preserved log:
+`target/loopdiag-fastserial-20261208/PICMD-EJECT.LOG`.
+
+```
+FASTSERIAL_DATA calls=0 overwrites=0
+```
+
+`calls=0` means `fastSerialDirection` was never `FAST_SERIAL_DIR_OUT` for the
+whole run, so `SetFastSerialOutputs()` was never reached and the assignment to
+`DataSetToOut` never happened. **The overwrite is not involved in this
+workload.** PR #22's `DataSetToOut = VIA_Data || value` cannot explain the H
+discrepancies, and this line of enquiry is closed. That change remains correct
+for the C128 burst-mode path it was written for; it is simply not this bug.
+
+This does not clear the rest of PR #22, which also corrects the T2 shift reload
+and the shift-in edge. Those affect the VIA's shift register, which this sender
+does not use either.
+
+### Sender window now has coverage, and shows stalls
+
+The same log is the first to show non-zero sender counters, which validates the
+v2 addresses taken from SYSTEM1:
+
+```
+SENDER_V2 house=0 loops=19882330 over_1us=15 max_us=2 pc=0569
+SENDER_V2 house=1 loops=77917   over_1us=0  max_us=1 pc=0554
+```
+
+The September capture recorded `PC0372_039F house=0 loops=0` — the classic
+window was never entered, so every earlier report said nothing about this
+sender at all. The v2 window is entered, so from here the counters mean
+something.
+
+Fifteen ordinary iterations inside the sender exceeded one microsecond, with a
+maximum of 2us, at `$0569` (the strobe poll). Against symbol gaps of roughly
+8-11us a 2us stall is a material fraction of one bit pair, which makes this a
+compatible timing failure by the same standard applied to the transfer-code
+finding above. It is not evidence of cause: this run produced no mismatch, so
+there is nothing to correlate the stalls against. Establishing any link needs a
+run long enough to fail, which at the observed rate means tens of thousands of
+reads, not a hundred.
+
+Unchanged and still unexplained: `LOOP house=0 max_us=81466 pc=f0a8`, against
+`81367` at the same PC in September. The close agreement across two unrelated
+runs suggests a fixed event - the base-LBA scan at mount is the obvious
+candidate - rather than jitter. EMMC's own maximum wait was 3241us, so it is
+not one card access.
+
 Diagnostic v2 changes only the address classification/report label, adding
 $054F-$059F and $0647-$0648 alongside the classic window. Its `SENDER_V2` rows
 must have nonzero iteration counts before interpreting them as sender timing.
