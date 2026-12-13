@@ -303,3 +303,32 @@ above - time lost in one iteration pushing subsequent output late - and were
 developed independently against the C128 problem. The earlier assessment here
 treated them as redundant with the compile-time switches; on this evidence they
 are not, and they are the most directly relevant thing to try next.
+
+They have since been split out into PR #27, and the first field observation of
+them runs the other way - see below before acting on this.
+
+## December 13, 2026: the timing options made MCOPY worse, once
+
+During the C128 MCOPY work (issue #21), with `CMDHDHalfCycle = 1` and
+`CMDHDTimingFix = 1` set in `options.txt`, MCOPY never finished: it stalled
+part way through and stayed there. With both commented out and nothing else
+changed, the next run copied every file through to the end and failed only at
+the completion handshake - the SRQ fault diagnosed in #21.
+
+**This is one run each, and it is not a controlled test.** The machine was
+reset between them, the drive had been wedged beforehand, and the board has no
+SRQ line fitted, so the fast serial path these options were ported to help was
+never under load in either run. It does not establish that they cause a hang.
+
+What it does establish is that the "most directly relevant thing to try next"
+cannot be switched on and assumed harmless. Two things are still owed before
+PR #27 can be judged:
+
+1. **The C64 Wheels run it was actually ported for** - a long `H` run with both
+   options on, against the December 9 baseline of 1 error in 44,900 reads.
+   This has never been done.
+2. **A deliberate repeat of the MCOPY pairing** - same card, same image, the
+   two options toggled and nothing else, in both C64 and C128 mode.
+
+Both default to `0`, so a stock build is unaffected either way, and that is why
+#27 is being held open rather than merged or closed.
