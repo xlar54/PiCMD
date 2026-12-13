@@ -147,6 +147,10 @@ public:
 
 	unsigned fastSerialDirection;
 
+	// Appends the drive CPU's registers, the memory around PC, both VIAs, the
+	// PPI and the SCSI bus to an open eject report. See the definition.
+	void WriteDriveState(FIL* report);
+
 	// Fast serial output (see Update): the byte being sent, which bit of it
 	// is on DATA, and the cycles until the next one goes there.
 	u8 txByte;
