@@ -41,8 +41,48 @@ but two things are board specific and worth checking before you build a card:
 - **Driving ATN.** Needed only so the SWAP buttons can reprogram whichever
   drive currently owns device 8 or 9. Which pin, and whether the board can do
   it at all, varies - see [Swapping device numbers](#swapping-device-numbers).
+- **The SRQ line**, if you want C128 fast serial - see below. Most boards were
+  not built with it.
 
 A Pi 3B or 3B+ is recommended; see [Notes and limitations](#notes-and-limitations).
+
+### C128 fast serial needs the SRQ line fitted
+
+Fast serial (C128 burst) clocks data on **SRQ**, and the drive needs it in both
+directions: GPIO 21 (header pin 40) in, GPIO 19 (pin 35) out. On a Pi1541io
+that is an **optional fifth level-shifter channel** - the `SRQ reserved` group
+on the underside, **Q5** (BSS138), **R14**/**R15** (2 x 10k) and **R13** (1k
+pull-up) - and most boards were assembled without it, because hackup's build
+notes said at the time:
+
+> This signal is not used by the C64 and currently it isn't used by the Pi1541
+> either. So, there is no need to fit those components now.
+
+That was true in 2018. It is not true here: without those parts a C128 falls
+back to standard serial. **Nothing appears broken** - files load, directories
+work, long filenames are fine - it is simply slow. For comparison, loading
+HD-TOOLS.128 took 4 seconds from a real 1581 and 23 seconds from a Pi-CMD on
+the same bus with the channel unfitted.
+
+A C64 never uses SRQ, so none of this matters unless you have a 128.
+
+**To tell whether yours is connected**, set `CMDHDEjectLog = 1`, use the drive,
+then eject and read `PICMD-EJECT.LOG`:
+
+```
+SRQ EDGES: in=1 out=0
+```
+
+`in=0` or `in=1` means the line never moved. An unconnected GPIO 21 floats, the
+BCM283x pulls it down, and low reads as *asserted* - so it latches once at
+startup and then sits there, which is indistinguishable from "idle" without
+this counter. Working fast serial shows edges in the thousands. `out=0` means
+the drive never drove it, which is what happens when it never sees the computer
+use it.
+
+With an I2C display configured, the ACTIVE lamp also reads `ACT FAST` (or
+`FAST` on a 128x32 panel) while SRQ is moving, so you can see it live during a
+load.
 
 ## What you need on the SD card
 
