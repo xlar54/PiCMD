@@ -417,6 +417,10 @@ static void UpdateLCDLamps(void)
 #if not defined(EXPERIMENTALZERO)
 	static u8 oldLamps = 0xff;
 	static bool oldPower = false;
+	static u32 oldSrqEdges = 0;
+	static u32 lastSrqTime = 0;
+	static bool srqSeen = false;
+	static bool oldFastSerial = false;
 
 	if (!screenLCD || !options.GetCMDHDLcdLamps())
 		return;
@@ -425,14 +429,35 @@ static void UpdateLCDLamps(void)
 	{
 		oldPower = false;
 		oldLamps = 0xff;		// force a redraw when emulation next starts
+		srqSeen = false;
 		return;
 	}
 
+	// The real front panel has no fast serial lamp, and this panel is
+	// monochrome - a lit lamp is inverse video, so there is no second colour
+	// to give it. It shows in the ACTIVE lamp's name instead: FAST while SRQ
+	// is moving, the ordinary ACTIVE when it is not. Held for half a second
+	// after the last edge, because the edges arrive in bursts and an
+	// unlatched indicator would never be visible. This function is called
+	// from UpdateScreen() as fast as core 0 goes round, so the hold is timed
+	// rather than counted. Unsigned subtraction handles the 1MHz timer's
+	// ~71 minute wrap.
+	u32 srqEdges = IEC_Bus::GetSRQInEdges() + IEC_Bus::GetSRQOutEdges();
+	u32 now = read32(ARM_SYSTIMER_CLO);
+	if (srqEdges != oldSrqEdges)
+	{
+		oldSrqEdges = srqEdges;
+		lastSrqTime = now;
+		srqSeen = true;
+	}
+	bool fastSerial = srqSeen && (u32)(now - lastSrqTime) < 500000;
+
 	u8 lamps = piCMDHD.LEDs;
-	if (lamps == oldLamps && oldPower)
+	if (lamps == oldLamps && oldPower && fastSerial == oldFastSerial)
 		return;
 	oldLamps = lamps;
 	oldPower = true;
+	oldFastSerial = fastSerial;
 
 	u32 fontHeight = screenLCD->GetFontHeight();
 	u32 rows = screenLCD->Height() / fontHeight;
@@ -457,7 +482,10 @@ static void UpdateLCDLamps(void)
 	on[6] = piCMDHD.IsGeosLEDOn();
 
 	wide[0] = "POWER";   narrow[0] = "PWR";
-	wide[1] = "ACTIVE";  narrow[1] = "ACT";
+	// "ACT FAST" is exactly the eight columns of the wide field, "FAST" the
+	// four of the narrow one, so neither layout has to move.
+	wide[1] = fastSerial ? "ACT FAST" : "ACTIVE";
+	narrow[1] = fastSerial ? "FAST" : "ACT";
 	wide[2] = "ERROR";   narrow[2] = "ERR";
 	wide[3] = "WR PROT"; narrow[3] = "WP";
 	                     narrow[4] = "D8";
@@ -981,6 +1009,7 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 	piCMDHD.Reset();	// will call IEC_Bus::Reset();
 
 	IEC_Bus::LetSRQBePulledHigh();
+	IEC_Bus::ResetSRQActivity();	// count only this emulation session
 
 #if PICMD_LOOP_DIAGNOSTICS
 	cmdLoopTiming.Reset();

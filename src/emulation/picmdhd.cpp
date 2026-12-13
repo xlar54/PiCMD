@@ -719,6 +719,15 @@ void PiCMDHD::Eject()
 			UINT written;
 			if (n > 0 && (unsigned)n < sizeof(line))
 				f_write(&report, line, (UINT)n, &written);
+			// Fast serial needs SRQ both ways. in=0 after a session that used
+			// the drive means nothing ever moved SRQ at the Pi - on a
+			// Pi1541io usually the optional R13/R14/R15/Q5 channel not being
+			// fitted. See IEC_Bus::GetSRQInEdges.
+			n = snprintf(line, sizeof(line),
+				"SRQ EDGES: in=%u out=%u\r\n",
+				IEC_Bus::GetSRQInEdges(), IEC_Bus::GetSRQOutEdges());
+			if (n > 0 && (unsigned)n < sizeof(line))
+				f_write(&report, line, (UINT)n, &written);
 #if PICMD_EMMC_WAIT_DIAGNOSTICS
 			n = snprintf(line, sizeof(line),
 				"EMMC fast=%u calls=%llu total_us=%llu max_us=%u timeouts=%u\r\n",

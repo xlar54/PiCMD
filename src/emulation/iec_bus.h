@@ -716,6 +716,7 @@ public:
 	{
 		if (SRQSetToOut == value)
 			return;
+		++srqOutEdges;		// see GetSRQInEdges
 		SRQSetToOut = value;
 		RefreshSRQOutNow();
 	}
@@ -727,6 +728,8 @@ public:
 	// pin, so CB1 never saw the host's next fast byte.
 	static inline void EndFastSerialOut(void)
 	{
+		if (SRQSetToOut)
+			++srqOutEdges;		// see GetSRQInEdges
 		SRQSetToOut = false;
 		DataSetToOut = VIA_Data;
 		RefreshIECOutsNow();
@@ -744,6 +747,23 @@ public:
 			1u << PIGPIO_OUT_SRQ);
 	}
 
+
+	// SRQ activity, for telling a dead SRQ line from an idle one. Fast serial
+	// needs SRQ in both directions, and on a Pi1541io that is an optional
+	// fifth level-shifter channel (R13/R14/R15/Q5) that most boards shipped
+	// without - hackup's build notes said it was unused, which was true in
+	// 2018 and is not now. An unconnected GPIO 21 floats, and the BCM283x
+	// pulls that pin down, so it reads as permanently asserted and never
+	// produces an edge.
+	//
+	// After a session that actually used the drive: in == 0 means nothing
+	// ever moved SRQ at the Pi, so either the computer never tried fast
+	// serial or the input is not connected. out == 0 means the drive never
+	// drove it. Counted only on a change, so this costs nothing while SRQ
+	// is idle, which on a C64 is always.
+	static inline u32 GetSRQInEdges() { return srqInEdges; }
+	static inline u32 GetSRQOutEdges() { return srqOutEdges; }
+	static inline void ResetSRQActivity() { srqInEdges = 0; srqOutEdges = 0; }
 
 	static inline bool GetPI_SRQ() { return PI_SRQ; }
 	static inline bool GetPI_Atn() { return PI_Atn; }
@@ -865,6 +885,8 @@ private:
 	static bool PI_Data;
 	static bool PI_Clock;
 	static bool PI_SRQ;
+	static u32 srqInEdges;
+	static u32 srqOutEdges;
 	static bool PI_Reset;
 
 	static bool VIA_Atna;
