@@ -58,6 +58,7 @@ void RTC72421::Reset()
 	weekday = 4;	// Thursday
 	hour24 = true;
 	stop = false;
+	timeWasSet = false;
 	ctrl[0] = 0;
 	ctrl[1] = 0;
 	ctrl[2] = 0;
@@ -189,6 +190,11 @@ void RTC72421::Write(u8 address, u8 data)
 
 	Tick();
 
+	// Registers 0-C are the calendar; D, E and F are control. A write to the
+	// calendar means the user has just set the clock, which is worth keeping.
+	if ((address & 0xf) <= 0xc)
+		timeWasSet = true;
+
 	switch (address & 0xf)
 	{
 		case 0x0:	// seconds
@@ -280,4 +286,30 @@ void RTC72421::Write(u8 address, u8 data)
 			stop = (real_data & 2) != 0;
 			break;
 	}
+}
+
+void RTC72421::GetDateTime(u8& s, u8& m, u8& h, u8& d, u8& mo, u8& y, u8& wd)
+{
+	Tick();
+	s = seconds; m = minutes; h = hours;
+	d = day; mo = month; y = year; wd = weekday;
+}
+
+bool RTC72421::SetDateTime(u8 s, u8 m, u8 h, u8 d, u8 mo, u8 y, u8 wd)
+{
+	// Reject rather than clamp. This restores a file off the card, and a file
+	// that does not parse cleanly is more likely to be damaged than nearly
+	// right - starting the clock from half of it would be worse than leaving
+	// it at the default.
+	if (s > 59 || m > 59 || h > 23 || mo < 1 || mo > 12 || y > 99 || wd > 6)
+		return false;
+	if (d < 1 || d > DaysIn(mo, y))
+		return false;
+
+	seconds = s; minutes = m; hours = h;
+	day = d; month = mo; year = y; weekday = wd;
+	hour24 = true;			// kept in 24h form internally; reg F still selects the view
+	microsAccumulated = 0;
+	lastMicros = read32(ARM_SYSTIMER_CLO);
+	return true;
 }

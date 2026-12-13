@@ -218,7 +218,111 @@ extern "C"
 }
 
 // Hooks for FatFs
-DWORD get_fattime() { return 0; }	// If you have hardware RTC return a correct value here. THis can then be reflected in file modification times/dates.
+//
+// Timestamps for files the Pi writes come from the drive's own emulated RTC,
+// so a disk image and the eject report carry the same time the drive is
+// showing. Returning 0, as this used to, gave everything the FAT epoch - which
+// is why every file the emulator had ever written was dated 1980.
+//
+// The RTC free runs from the system timer and is set by the computer with the
+// T-W commands; PICMD-RTC.TXT then carries it across a power cycle. Until it
+// has been set once it reads the default date, which is no worse than before.
+//
+// Read without a lock: the emulation core can be part way through a Tick()
+// here. The worst case is one file stamped a second out, which is not worth
+// stalling the 1MHz loop for.
+DWORD get_fattime()
+{
+	u8 s, m, h, d, mo, y, wd;
+	piCMDHD.rtc.GetDateTime(s, m, h, d, mo, y, wd);
+
+	// The RTC keeps two digits. FAT counts from 1980 and cannot go below it,
+	// so 80-99 is the 1900s and 00-79 the 2000s, giving 1980-2079.
+	unsigned year = (y >= 80) ? (1900u + y) : (2000u + y);
+	if (year < 1980) year = 1980;
+
+	// Each FAT field is a fixed width and the register writes do not bound
+	// every one of them - the day's tens digit takes two bits, so a guest can
+	// leave it reading 39. Shifted into place that runs out of the 5 bit day
+	// field and corrupts the month beside it, so clamp before packing rather
+	// than trust the clock.
+	if (mo < 1 || mo > 12) mo = 1;
+	if (d < 1 || d > 31) d = 1;
+	if (h > 23) h = 0;
+	if (m > 59) m = 0;
+	if (s > 59) s = 0;
+
+	return ((DWORD)(year - 1980) << 25)
+		| ((DWORD)mo << 21)
+		| ((DWORD)d << 16)
+		| ((DWORD)h << 11)
+		| ((DWORD)m << 5)
+		| ((DWORD)(s >> 1));
+}
+
+// The Pi has no battery backed clock, so the emulated RTC restarts at its
+// default date every power up unless the last known time is kept somewhere.
+// This is not accurate time - it is the time the drive was last used, which
+// for file timestamps beats 2026-01-01, and is roughly what a CMD HD with a
+// tired battery does.
+//
+// Plain text on purpose: it is small, it can be read or corrected with any
+// editor, and a file that does not parse is ignored rather than trusted.
+#define RTC_SAVE_PATH "/PICMD-RTC.TXT"
+
+static void SaveRtcTime()
+{
+	u8 s, m, h, d, mo, y, wd;
+	piCMDHD.rtc.GetDateTime(s, m, h, d, mo, y, wd);
+
+	char text[64];
+	int n = snprintf(text, sizeof(text), "%04u-%02u-%02u %02u:%02u:%02u %u\r\n",
+		(unsigned)((y >= 80) ? 1900 + y : 2000 + y), (unsigned)mo, (unsigned)d,
+		(unsigned)h, (unsigned)m, (unsigned)s, (unsigned)wd);
+	if (n <= 0 || (unsigned)n >= sizeof(text))
+		return;
+
+	FIL f;
+	if (f_open(&f, RTC_SAVE_PATH, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+		return;		// a full or write protected card is not worth complaining about
+	UINT written;
+	f_write(&f, text, (UINT)n, &written);
+	f_close(&f);
+}
+
+static void LoadRtcTime()
+{
+	FIL f;
+	if (f_open(&f, RTC_SAVE_PATH, FA_READ) != FR_OK)
+		return;		// first run, or nobody has set the clock yet
+	char text[64];
+	UINT got = 0;
+	FRESULT res = f_read(&f, text, sizeof(text) - 1, &got);
+	f_close(&f);
+	if (res != FR_OK || got < 19)
+		return;
+	text[got] = 0;
+
+	// Fixed layout, parsed by position rather than with sscanf: the format is
+	// ours, and this way a short or corrupt file cannot run off the end.
+	for (int i = 0; i < 19; ++i)
+	{
+		bool digit = (i != 4 && i != 7 && i != 10 && i != 13 && i != 16);
+		if (digit && (text[i] < '0' || text[i] > '9'))
+			return;
+	}
+	unsigned year = (text[0]-'0')*1000 + (text[1]-'0')*100 + (text[2]-'0')*10 + (text[3]-'0');
+	unsigned mo   = (text[5]-'0')*10 + (text[6]-'0');
+	unsigned d    = (text[8]-'0')*10 + (text[9]-'0');
+	unsigned h    = (text[11]-'0')*10 + (text[12]-'0');
+	unsigned m    = (text[14]-'0')*10 + (text[15]-'0');
+	unsigned s    = (text[17]-'0')*10 + (text[18]-'0');
+	unsigned wd   = (got > 20 && text[20] >= '0' && text[20] <= '6') ? (unsigned)(text[20]-'0') : 0;
+
+	if (year < 1980 || year > 2079)
+		return;
+	piCMDHD.rtc.SetDateTime((u8)s, (u8)m, (u8)h, (u8)d, (u8)mo, (u8)(year % 100), (u8)wd);
+}
 
 void InitialiseHardware()
 {
@@ -987,6 +1091,7 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 	static const u32 SLOW_TICK_EVERY = 256;
 	u32 slowTick = 0;
 	u32 quietLoops = 0;
+	bool rtcSaveNeeded = false;
 	u32 flushAfterLoops = FLUSH_IDLE_LOOPS;
 
 	unsigned buttonSwap8 = options.GetCMDHDButtonSwap8();
@@ -1049,6 +1154,10 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 			timingHousekeeping = true;
 #endif
 			piCMDHD.SlowTick(SLOW_TICK_EVERY * 2);
+			// The user setting the clock with T-W is the one moment worth
+			// persisting; the write itself happens in the idle window below.
+			if (piCMDHD.rtc.TakeTimeWasSet())
+				rtcSaveNeeded = true;
 			IEC_Bus::OutputLED = piCMDHD.IsActivityLEDOn();
 #if defined(RPI3)
 			if (IEC_Bus::OutputLED ^ oldLED)
@@ -1084,6 +1193,16 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 					// is never going to land. Doubling up to a ceiling keeps the
 					// retries going without making the fault worse than the
 					// original problem.
+					// Piggyback the clock on the same idle window. The guest
+					// only writes the RTC when someone sets the time, so this
+					// is rare, and doing it here rather than at the moment of
+					// the write keeps a card access off the bus.
+					if (rtcSaveNeeded)
+					{
+						rtcSaveNeeded = false;
+						SaveRtcTime();
+					}
+
 					ScsiImage::FlushResult result = ScsiImage::FlushIdle(IEC_Bus::IsAtnAsserted);
 					if (result == ScsiImage::FLUSH_ERROR)
 					{
@@ -1206,6 +1325,8 @@ EXIT_TYPE EmulateCMDHD(FileBrowser* fileBrowser)
 	}
 
 	// Make sure everything is flushed to the SD card before leaving.
+	if (rtcSaveNeeded)
+		SaveRtcTime();
 	piCMDHD.Eject();
 
 	return exitReason;
@@ -1541,6 +1662,11 @@ static void CheckOptions()
 		}
 		while (1);
 	}
+
+	// Carry the clock over from the last session. A drive reset does not touch
+	// the RTC - a real CMD HD's is battery backed - so this survives until the
+	// power goes off, and PICMD-RTC.TXT picks it up again next time.
+	LoadRtcTime();
 
 	// Options for the CMD HD emulation itself.
 	piCMDHD.SetForcedDeviceID((u8)options.GetCMDHDDeviceID());
