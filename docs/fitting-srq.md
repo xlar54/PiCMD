@@ -19,7 +19,8 @@ A C64 never uses SRQ, so none of this applies unless you have a 128. See
 ## First: check whether yours is already fitted
 
 You do not have to open anything up. Set `CMDHDEjectLog = 1` in `options.txt`,
-use the drive from a C128, eject, and read `PICMD-EJECT.LOG`:
+use the drive from a C128 **with JiffyDOS switched off**, eject, and read
+`PICMD-EJECT.LOG`:
 
 ```
 SRQ EDGES: in=1 out=0
@@ -36,8 +37,14 @@ the BCM283x pulls that pin down, and low on this bus reads as *asserted* - so
 it latches once at startup and then sits there forever. That single edge is the
 signature of a dead line, not of a quiet one.
 
+**JiffyDOS has to be off for this test to mean anything.** It carries the
+whole transfer on CLOCK and DATA and never touches SRQ, so with it active a
+working line and a missing one both report `in=1`. See
+[Is it worth it?](#is-it-worth-it) for why.
+
 If you have an I2C display, the ACTIVE lamp also reads `ACT FAST` (or `FAST` on
-a 128x32 panel) while SRQ is moving, so you can watch for it during a load.
+a 128x32 panel) while SRQ is moving, so you can watch for it during a load -
+with the same JiffyDOS caveat.
 
 ## What is missing
 
@@ -108,11 +115,15 @@ goes straight from J9 to R13.
 ## Confirming it
 
 No configuration changes are needed - the firmware uses SRQ whenever the
-computer does. Load something on the C128 and:
+computer does. Load something on the C128 **with JiffyDOS off** and:
 
 - the OLED's ACTIVE lamp should read `ACT FAST` during the transfer
 - `PICMD-EJECT.LOG` should show `SRQ EDGES: in=` in the thousands, not 1
 - a long load should be several times quicker than before
+
+With JiffyDOS left on you will see none of that even though the soldering is
+good, because JiffyDOS does not use the line you just fitted. Check your work
+with it off, then turn it back on if you want it.
 
 ## Is it worth it?
 

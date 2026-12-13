@@ -351,8 +351,24 @@ That makes it a wiring test as much as an indicator. What you should expect:
 | What you see | What it means |
 | --- | --- |
 | `ACT FAST` on a C128 | Fast serial is working. |
-| `ACTIVE` only, on a C128 | SRQ is not getting through. Most likely the line is not fitted - see below. |
-| `ACTIVE` only, on a C64 | Correct. A C64 has no fast serial, and JiffyDOS does not use SRQ either. |
+| `ACTIVE` only, on a C128 **with JiffyDOS** | Expected - not a fault. See below. |
+| `ACTIVE` only, on a C128 **without JiffyDOS** | SRQ is not getting through. Most likely the line is not fitted. |
+| `ACTIVE` only, on a C64 | Correct. A C64 has no fast serial at all. |
+
+**JiffyDOS hides this lamp.** JiffyDOS replaces the KERNAL's serial routines
+with its own protocol over CLOCK and DATA and never touches SRQ, and HDOS
+implements JiffyDOS itself - so a JiffyDOS-equipped 128 already loads quickly
+over the ordinary two lines, without fast serial being involved at all. The
+lamp stays `ACTIVE`, correctly. Most JiffyDOS users will therefore never see
+`ACT FAST`, **even with the SRQ line fitted and working perfectly.**
+
+What still shows it is whatever bypasses the KERNAL: **CP/M**, which talks
+burst directly, and software that issues burst commands itself.
+
+So if you are using this lamp to find out whether your SRQ line works, **turn
+JiffyDOS off first** - the same caveat applies to the `SRQ EDGES` count in the
+eject log. With JiffyDOS active, a healthy line and a missing one look
+identical.
 
 **A Pi1541io rev 4 ships with the SRQ channel unpopulated**, so an otherwise
 healthy board will never show `ACT FAST` no matter what you do on the 128 -
