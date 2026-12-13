@@ -35,6 +35,8 @@ bool IEC_Bus::PI_Atn = false;
 bool IEC_Bus::PI_Data = false;
 bool IEC_Bus::PI_Clock = false;
 bool IEC_Bus::PI_SRQ = false;
+u32 IEC_Bus::srqInEdges = 0;
+u32 IEC_Bus::srqOutEdges = 0;
 bool IEC_Bus::PI_Reset = false;
 
 bool IEC_Bus::VIA_Atna = false;
@@ -284,6 +286,7 @@ void IEC_Bus::ReadEmulationModeCMDHD(void)
 		if (PI_SRQ != SRQIn)
 		{
 			PI_SRQ = SRQIn;
+			++srqInEdges;		// see GetSRQInEdges
 		}
 	}
 	else
