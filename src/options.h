@@ -59,6 +59,14 @@ public:
 	// reads ATN can drive it too.
 	inline unsigned int GetCMDHDAtnOutGPIO() const { return CMDHDAtnOutGPIO; }
 	inline unsigned int GetCMDHDLcdLamps() const { return CMDHDLcdLamps; }
+	// Pace the two 2MHz cycles half a microsecond apart instead of running
+	// them back to back, so the drive's bus accesses do not all land on a
+	// whole-microsecond grid. Off by default; see EmulateCMDHD.
+	inline unsigned int GetCMDHDHalfCycle() const { return CMDHDHalfCycle; }
+	// Catch up microseconds lost to a short overrun, and keep housekeeping
+	// out of the way while the drive runs uploaded turbo code. Off by
+	// default; see EmulateCMDHD.
+	inline unsigned int GetCMDHDTimingFix() const { return CMDHDTimingFix; }
 	inline unsigned int GetSupportUARTInput() const { return supportUARTInput; }
 
 	inline unsigned int GraphIEC() const { return graphIEC; }
@@ -146,6 +154,8 @@ private:
 	unsigned CMDHDEjectLog;
 	unsigned int CMDHDAtnOutGPIO;
 	unsigned int CMDHDLcdLamps;
+	unsigned int CMDHDHalfCycle;
+	unsigned int CMDHDTimingFix;
 	unsigned int onResetChangeToStartingFolder;
 	unsigned int supportUARTInput;
 	unsigned int graphIEC;

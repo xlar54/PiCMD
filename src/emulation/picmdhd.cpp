@@ -396,6 +396,7 @@ void PiCMDHD::Initialise()
 	virtualButtonMask = 0;
 	fastSerialDirection = FAST_SERIAL_DIR_IN;
 	ResetFastSerialOut();
+	runningRamCode = false;
 
 	memset(ram, 0, sizeof(ram));
 	memset(&scsi, 0, sizeof(scsi));
@@ -521,6 +522,7 @@ void PiCMDHD::Reset()
 	scsi_dir = 0;
 	fastSerialDirection = FAST_SERIAL_DIR_IN;
 	ResetFastSerialOut();
+	runningRamCode = false;
 	virtualButtonMask = 0;
 	virtualButtonCountdown = 0;
 
@@ -1017,6 +1019,19 @@ void PiCMDHD::Update()
 {
 	via9.Execute();
 	via10.Execute();
+
+	// Track whether the drive is running code it was sent with M-W/M-E - the
+	// GEOS and Wheels turbo routines - rather than HDOS in ROM. GetPC() can
+	// show an operand or an I/O address part way through an instruction, so
+	// only the drive's RAM ($0300-$07FF) and its ROM ($C000+) are taken as a
+	// change; anything between is ignored rather than guessed at.
+	{
+		u16 pc = m65c02.GetPC();
+		if (pc >= 0x0300 && pc < 0x0800)
+			runningRamCode = true;
+		else if (pc >= 0xC000)
+			runningRamCode = false;
+	}
 
 	// Wire-OR the two VIA IRQ outputs onto the CPU IRQ line.
 	if (via9IRQ.IsAsserted() || via10IRQ.IsAsserted())

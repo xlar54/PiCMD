@@ -156,6 +156,11 @@ public:
 	bool txLastClock;		// shift clock (CB1) on the previous cycle
 	bool txClockStarted;	// this byte's first falling edge has gone by
 	void ResetFastSerialOut();
+	// True while the drive's CPU is running code in RAM rather than ROM -
+	// that is, the turbo routines GEOS and Wheels upload with M-W/M-E. Used
+	// by CMDHDTimingFix to keep housekeeping out of a transfer. Updated in
+	// Update(); see there for why only those two address ranges count.
+	bool runningRamCode;
 
 	// SCSI glue state (mirrors cmdhd_context_t in VICE)
 	u8 LEDs;			// U20 latch
