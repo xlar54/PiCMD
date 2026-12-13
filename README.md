@@ -325,9 +325,46 @@ SWAP lamps lighting when the drive has swapped to device 8 or 9, WR PROT
 following the write protect state, and the lamps being used as a binary digit
 display in FPPS mode.
 
+#### ACTIVE reads FAST while the SRQ line is moving
+
+The real CMD HD has no fast serial lamp, and a monochrome panel has no second
+colour to give one, so the ACTIVE lamp changes its **name** instead:
+
+```
+POWER   ACT FAST        <- fast serial in use
+POWER   ACTIVE          <- ordinary transfer
+```
+
+`ACT FAST` is exactly the eight columns of the wide field and `FAST` exactly
+the four of a short tag, so nothing else on the panel moves. Lit or unlit
+still means the ACTIVITY lamp itself, as before - only the wording changes.
+
+It follows edges on the Pi's SRQ pin, counted in both directions: the computer
+clocking a byte into the drive, and the drive clocking one back out. Fast
+serial arrives in short bursts, so the name is held for **half a second** after
+the last edge - otherwise it would flicker past too quickly to read. It is not
+driven by anything inside the emulation, which is what makes it useful: it says
+the wire moved.
+
+That makes it a wiring test as much as an indicator. What you should expect:
+
+| What you see | What it means |
+| --- | --- |
+| `ACT FAST` on a C128 | Fast serial is working. |
+| `ACTIVE` only, on a C128 | SRQ is not getting through. Most likely the line is not fitted - see below. |
+| `ACTIVE` only, on a C64 | Correct. A C64 has no fast serial, and JiffyDOS does not use SRQ either. |
+
+**A Pi1541io rev 4 ships with the SRQ channel unpopulated**, so an otherwise
+healthy board will never show `ACT FAST` no matter what you do on the 128 -
+the drive is driving a pin that goes nowhere, and an unconnected GPIO 21 reads
+as a permanently asserted line that never produces an edge. See
+**[Fitting the SRQ line on a Pi1541io](docs/fitting-srq.md)** for the four
+parts and the jumper involved. The drive only drives SRQ at all when
+`splitIECLines = 1`.
+
 On a 128x32 display, or any panel with room for fewer than four text rows,
 the layout falls back to short tags (`PWR ACT ERR WP` / `D8 D9 GEOS`) and the
-track line is dropped.
+track line is dropped. `ACT` becomes `FAST` on that layout for the same reason.
 
 Set `CMDHDLcdLamps = 0` to leave the LCD showing only what Pi1541 showed.
 
