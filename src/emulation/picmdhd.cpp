@@ -689,6 +689,93 @@ bool PiCMDHD::Insert(const char* filename, bool readOnly)
 	return true;
 }
 
+// Where the drive's CPU actually is, written into the eject report.
+//
+// Eject() runs after the emulation loop has left, so the 6502 is frozen
+// wherever it was when you pressed the exit button. After a wedge - the drive
+// not returning from turbo code a utility uploaded with M-W/M-E, say - this
+// records where it is stuck instead of leaving it to be guessed at.
+//
+// Memory is read through the drive's own map, so ROM reads as ROM. I/O space
+// ($8000-$8FFF) is skipped: reads there have side effects, and a diagnostic
+// that changes what it is measuring is worse than none.
+void PiCMDHD::WriteDriveState(FIL* report)
+{
+	char line[128];
+	UINT written;
+	int n;
+
+	#define DUMP_LINE(...) \
+		do { \
+			n = snprintf(line, sizeof(line), __VA_ARGS__); \
+			if (n > 0 && (unsigned)n < sizeof(line)) \
+				f_write(report, line, (UINT)n, &written); \
+		} while (0)
+
+	u16 PC; u8 SP, A, X, Y, P;
+	m65c02.GetRegs(PC, SP, A, X, Y, P);
+
+	// $0300-$07FF is the drive's RAM, $C000 up is its ROM. Anything else and
+	// the CPU is somewhere it has no business being.
+	const char* where =
+		(PC >= 0x0300 && PC < 0x0800) ? "uploaded RAM code" :
+		(PC >= 0xC000) ? "ROM (HDOS)" : "neither RAM nor ROM";
+
+	DUMP_LINE("\r\nDRIVE CPU: PC=%04x A=%02x X=%02x Y=%02x SP=%02x P=%02x - %s\r\n",
+		(unsigned)PC, (unsigned)A, (unsigned)X, (unsigned)Y,
+		(unsigned)SP, (unsigned)P, where);
+
+	// Two windows: what the CPU is executing, and HDOS's zero page.
+	for (int region = 0; region < 2; ++region)
+	{
+		u16 from = region ? 0x0000 : (u16)((PC & 0xfff0) - 0x80);
+		DUMP_LINE("\r\n%s ($%04x-$%04x):\r\n",
+			region ? "Zero page" : "Memory around PC",
+			(unsigned)from, (unsigned)(u16)(from + 0xff));
+		for (u32 a = 0; a < 0x100; a += 16)
+		{
+			char row[96];
+			int len = snprintf(row, sizeof(row), "%04x:", (unsigned)(u16)(from + a));
+			for (u32 b = 0; b < 16 && len > 0 && (unsigned)len < sizeof(row); b++)
+			{
+				u16 ad = (u16)(from + a + b);
+				u8 v = (ad >= 0x8000 && ad < 0x9000) ? 0 : Read(ad);
+				len += snprintf(row + len, sizeof(row) - len, " %02x", (unsigned)v);
+			}
+			if (len > 0 && (unsigned)len < sizeof(row) - 2)
+			{
+				row[len++] = '\r'; row[len++] = '\n';
+				f_write(report, row, (UINT)len, &written);
+			}
+		}
+	}
+
+	DUMP_LINE("\r\nVIA U9 (SCSI) regs 0-15:");
+	for (u32 r = 0; r < 16; r++) DUMP_LINE(" %02x", (unsigned)via9.Peek(r));
+	DUMP_LINE("\r\nVIA U10 (IEC) regs 0-15:");
+	for (u32 r = 0; r < 16; r++) DUMP_LINE(" %02x", (unsigned)via10.Peek(r));
+	DUMP_LINE("\r\nPPI U11 out %02x %02x %02x  in %02x %02x %02x  LEDs %02x\r\n",
+		(unsigned)i8255a_o[0], (unsigned)i8255a_o[1], (unsigned)i8255a_o[2],
+		(unsigned)i8255a_i[0], (unsigned)i8255a_i[1], (unsigned)i8255a_i[2],
+		(unsigned)LEDs);
+
+	DUMP_LINE("SCSI state %u target %u lun %u cmd %02x status %u seq %u\r\n",
+		(unsigned)scsi.state, (unsigned)scsi.target, (unsigned)scsi.lun,
+		(unsigned)scsi.command, (unsigned)scsi.status, (unsigned)scsi.seq);
+	DUMP_LINE("SCSI req %u ack %u bsyo %u bsyi %u sel %u cd %u io %u msg %u atn %u rst %u\r\n",
+		(unsigned)scsi.req, (unsigned)scsi.ack, (unsigned)scsi.bsyo,
+		(unsigned)scsi.bsyi, (unsigned)scsi.sel, (unsigned)scsi.cd,
+		(unsigned)scsi.io, (unsigned)scsi.msg, (unsigned)scsi.atn,
+		(unsigned)scsi.rst);
+	DUMP_LINE("SCSI address %u blocks %u cmd_buf %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\r\n",
+		(unsigned)scsi.address, (unsigned)scsi.blocks,
+		scsi.cmd_buf[0], scsi.cmd_buf[1], scsi.cmd_buf[2], scsi.cmd_buf[3],
+		scsi.cmd_buf[4], scsi.cmd_buf[5], scsi.cmd_buf[6], scsi.cmd_buf[7],
+		scsi.cmd_buf[8], scsi.cmd_buf[9]);
+
+	#undef DUMP_LINE
+}
+
 void PiCMDHD::Eject()
 {
 	bool hadImage = disk[0].IsAttached();
@@ -751,6 +838,7 @@ void PiCMDHD::Eject()
 				if (n > 0 && (unsigned)n < sizeof(line)) f_write(&report, line, (UINT)n, &written);
 			}
 #endif
+			WriteDriveState(&report);
 			f_close(&report);
 		}
 	}
