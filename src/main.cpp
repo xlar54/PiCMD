@@ -241,6 +241,17 @@ DWORD get_fattime()
 	unsigned year = (y >= 80) ? (1900u + y) : (2000u + y);
 	if (year < 1980) year = 1980;
 
+	// Each FAT field is a fixed width and the register writes do not bound
+	// every one of them - the day's tens digit takes two bits, so a guest can
+	// leave it reading 39. Shifted into place that runs out of the 5 bit day
+	// field and corrupts the month beside it, so clamp before packing rather
+	// than trust the clock.
+	if (mo < 1 || mo > 12) mo = 1;
+	if (d < 1 || d > 31) d = 1;
+	if (h > 23) h = 0;
+	if (m > 59) m = 0;
+	if (s > 59) s = 0;
+
 	return ((DWORD)(year - 1980) << 25)
 		| ((DWORD)mo << 21)
 		| ((DWORD)d << 16)
