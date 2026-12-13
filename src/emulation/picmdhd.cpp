@@ -66,6 +66,7 @@ enum
 // VIA register indices (see m6522.h)
 #define VIA_REG_ORB    0
 #define VIA_REG_ORA    1
+#define VIA_REG_SR     10
 #define VIA_REG_ORA_NH 15
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -330,11 +331,22 @@ static void Via9PortB_OnPortOut(void* pUserData, unsigned char status)
 	scsi_process_noack(&hd->scsi);
 }
 
+void PiCMDHD::ResetFastSerialOut()
+{
+	txByte = 0xff;
+	txBit = 0;
+	txDelay = 0;
+	txArmed = false;
+	txLastClock = true;		// the shift clock idles high
+	txClockStarted = false;
+}
+
 // U10 port B drives the IEC bus (like a 1541's $1800 VIA) and the fast serial
 // direction buffer.
 static void Via10PortB_OnPortOut(void* pUserData, unsigned char status)
 {
 	PiCMDHD* hd = (PiCMDHD*)pUserData;
+	unsigned oldDirection = hd->fastSerialDirection;
 
 	if (status & VIA10_PINS_FAST_SER_DIR)
 		hd->fastSerialDirection = FAST_SERIAL_DIR_OUT;
@@ -342,6 +354,19 @@ static void Via10PortB_OnPortOut(void* pUserData, unsigned char status)
 		hd->fastSerialDirection = FAST_SERIAL_DIR_IN;
 
 	IEC_Bus::PortB_OnPortOut(0, status);
+
+	if (oldDirection == FAST_SERIAL_DIR_OUT && hd->fastSerialDirection == FAST_SERIAL_DIR_IN)
+	{
+		// Back to input: release what the fast serial driver was holding.
+		// Done after PortB_OnPortOut so DATA falls back to this write's PB1.
+		hd->txArmed = false;
+		IEC_Bus::EndFastSerialOut();
+	}
+	else if (oldDirection == FAST_SERIAL_DIR_IN && hd->fastSerialDirection == FAST_SERIAL_DIR_OUT)
+	{
+		hd->txClockStarted = false;
+		hd->txLastClock = hd->via10.GetShiftClockOut();
+	}
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -370,6 +395,7 @@ void PiCMDHD::Initialise()
 	virtualButtonCountdown = 0;
 	virtualButtonMask = 0;
 	fastSerialDirection = FAST_SERIAL_DIR_IN;
+	ResetFastSerialOut();
 
 	memset(ram, 0, sizeof(ram));
 	memset(&scsi, 0, sizeof(scsi));
@@ -494,6 +520,7 @@ void PiCMDHD::Reset()
 	i8255a_i[2] = 0xe3;
 	scsi_dir = 0;
 	fastSerialDirection = FAST_SERIAL_DIR_IN;
+	ResetFastSerialOut();
 	virtualButtonMask = 0;
 	virtualButtonCountdown = 0;
 
@@ -714,14 +741,6 @@ void PiCMDHD::Eject()
 					(unsigned)b.geosMaxUs, (unsigned)b.geosMaxPC);
 				if (n > 0 && (unsigned)n < sizeof(line)) f_write(&report, line, (UINT)n, &written);
 			}
-			// calls=0 means the drive never pointed the fast serial buffer out,
-			// so the DATA overwrite never happened. overwrites>0 means PB1's
-			// level was discarded while sending. See FastSerialDataStats.
-			n = snprintf(line, sizeof(line),
-				"FASTSERIAL_DATA calls=%llu overwrites=%llu\r\n",
-				(unsigned long long)cmdFastSerialData.calls,
-				(unsigned long long)cmdFastSerialData.overwrites);
-			if (n > 0 && (unsigned)n < sizeof(line)) f_write(&report, line, (UINT)n, &written);
 #endif
 			f_close(&report);
 		}
@@ -908,6 +927,18 @@ void PiCMDHD::Write(u16 address, u8 value)
 		{
 		case 0x0: // 0x80xx U10
 		case 0x1: // 0x81xx U10
+			if ((address & 15) == VIA_REG_SR)
+			{
+				// A byte to send by fast serial; see Update. Bit 7 goes on
+				// DATA straight away, the SR write restarts the shift clock
+				// high, and SRQ follows it from now on.
+				txByte = value;
+				txBit = 0;
+				txDelay = 0;
+				txArmed = true;
+				txClockStarted = false;
+				txLastClock = true;
+			}
 			via10.Write(address & 15, value);
 			break;
 		case 0x4: // 0x84xx U9
@@ -987,14 +1018,55 @@ void PiCMDHD::Update()
 	// Fast serial via U10's shift register. PB5 sets the buffer direction.
 	if (fastSerialDirection == FAST_SERIAL_DIR_OUT)
 	{
-		// CB2 (data) is sent to DATA, CB1 (shift clock) is sent to SRQ.
-		IEC_Bus::SetFastSerialOutputs(!via10.GetShiftDataOut(), via10.GetShiftClockOut());
+		// CB1 (the shift clock) goes to SRQ, the bits to DATA.
+		//
+		// Worked out on a real C128 by reading a known directory back with
+		// GET#, which showed exactly where the C128 takes each bit:
+		//  - SRQ follows CB1: low while CB1 is low, released while it is
+		//    high, and released while no byte is being sent. A stray edge
+		//    ahead of a byte is taken as its first bit, so SRQ only follows
+		//    the clock once that byte has been written to the SR (between
+		//    bytes HDOS reads the SR in shift-in mode, which restarts the
+		//    VIA's bit count, and then selects T2 shift-out - so the clock
+		//    can start running on the old SR contents before the new byte is
+		//    written).
+		//  - The C128 takes DATA on SRQ's rising edge. DATA changing on that
+		//    edge raced (mostly (byte << 1) | bit 0); DATA changing just after
+		//    the falling edge - the 6522's own CB2 timing, one cycle after
+		//    the fall - came in one bit late. So each bit goes on DATA a
+		//    quarter of a period after the falling edge, clear of both, and
+		//    bit 7 as soon as the byte is written.
+		// txByte/txBit follow the VIA's shift register for that reason
+		// instead of using CB2 directly.
+		const u8 TX_DELAY = 3;	// 2MHz cycles after the fall; HDOS's T2 = 5 gives a 14 cycle period
+		bool clock = via10.GetShiftClockOut();
+		if (txLastClock && !clock)
+		{
+			if (txClockStarted)		// the first fall comes before bit 7 is due
+				txDelay = TX_DELAY;
+			txClockStarted = true;
+		}
+		txLastClock = clock;
+		if (txDelay && --txDelay == 0 && txBit < 7)
+			txBit++;
+
+		bool bit = ((txByte << txBit) & 0x80) != 0;
+		IEC_Bus::SetFastSerialData(!bit);				// true = pull DATA low
+		IEC_Bus::SetFastSerialSRQ(txArmed && !clock);	// true = pull SRQ low
 	}
 	else
 	{
-		// DATA is sent to CB2, SRQ is sent to CB1.
-		via10.InputCB2Level(!IEC_Bus::GetPI_Data());	// Communication on fast serial is done before the inverter.
-		via10.InputCB1Level(IEC_Bus::GetPI_SRQ());
+		// DATA is sent to CB2, SRQ is sent to CB1, both as they are on the
+		// bus. GetPI_Data() and GetPI_SRQ() are true when the line is low.
+		//
+		// CB1 used to be given GetPI_SRQ() as it stands, i.e. the inverted
+		// clock, and the VIA shifted in on CB1's falling edge; the two
+		// mistakes cancelled out. With the shift edge corrected to the data
+		// sheet's rising edge the inverted clock made the VIA sample DATA
+		// exactly where the C128's CIA changes it (bit-level diagnostics on
+		// real hardware: DATA pin 55 read as 54, 33 as 3b).
+		via10.InputCB2Level(!IEC_Bus::GetPI_Data());
+		via10.InputCB1Level(!IEC_Bus::GetPI_SRQ());
 	}
 
 }

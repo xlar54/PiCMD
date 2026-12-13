@@ -691,32 +691,57 @@ public:
 
 	///////////////////////////////////////////////////////////////////////////////////////////////
 	// Fast Serial
-	static inline void SetFastSerialOutputs(bool data, bool srq)
+	// value = true pulls DATA low. The fast serial driver and PB1 both pull
+	// DATA through open collector outputs, so they OR on the wire; assigning
+	// here used to overwrite DataSetToOut and threw PB1's state away while
+	// sending. Pushed to the pin straight away, like PortB_OnPortOut does:
+	// the receiver samples DATA against SRQ's edges, so waiting up to a
+	// microsecond for the periodic refresh moves the sample.
+	//
+	// This supersedes PICMD_FAST_SERIAL_PUSH, which made the push optional.
+	// The transmit timing in PiCMDHD::Update depends on it, so it is no
+	// longer a choice.
+	static inline void SetFastSerialData(bool value)
 	{
-#if PICMD_FAST_SERIAL_PUSH
-		// Compare the shared flags: a slow-port write during Step() may have
-		// changed DATA since the previous fast-serial update.
-		bool changed = DataSetToOut != data || SRQSetToOut != srq;
-#endif
-#if PICMD_LOOP_DIAGNOSTICS
-		// Counting only; the overwrite below is unchanged. See
-		// FastSerialDataStats for how to read the result.
-		cmdFastSerialData.Observe(data, VIA_Data);
-#endif
-		DataSetToOut = data;
-		SRQSetToOut = srq;
-#if PICMD_FAST_SERIAL_PUSH
-		if (changed)
-		{
-			// Establish DATA before changing the shift clock. The supported
-			// fast-serial output wiring is split IEC; non-split SRQ remains
-			// unsupported, as in the periodic output path.
-			RefreshIECOutsNow();
-			if (splitIECLines)
-				write32((srq == invertIECOutputs) ? ARM_GPIO_GPSET0 : ARM_GPIO_GPCLR0,
-					1u << PIGPIO_OUT_SRQ);
-		}
-#endif
+		bool newValue = VIA_Data || value;
+		if (DataSetToOut == newValue)
+			return;
+		DataSetToOut = newValue;
+		RefreshIECOutsNow();
+	}
+
+	// value = true pulls SRQ low. Pushed to the pin straight away rather than
+	// waiting for the once-per-loop RefreshOutsCMDHD().
+	static inline void SetFastSerialSRQ(bool value)
+	{
+		if (SRQSetToOut == value)
+			return;
+		SRQSetToOut = value;
+		RefreshSRQOutNow();
+	}
+
+	// The drive has turned the fast serial buffer back to input (U10 PB5).
+	// Let go of SRQ and of DATA - only PB1 decides DATA from now on. Without
+	// this both kept the last shifted out bit and clock level, and while
+	// SRQSetToOut is set ReadEmulationModeCMDHD() does not even read the SRQ
+	// pin, so CB1 never saw the host's next fast byte.
+	static inline void EndFastSerialOut(void)
+	{
+		SRQSetToOut = false;
+		DataSetToOut = VIA_Data;
+		RefreshIECOutsNow();
+		RefreshSRQOutNow();
+	}
+
+	static inline void RefreshSRQOutNow(void)
+	{
+		if (!splitIECLines)
+			return;		// there is no SRQ output on non split wiring
+		// Same mapping as the periodic path in RefreshOutsCMDHD(): with an
+		// inverting buffer asserting drives the pin high, with a non
+		// inverting one low. Checked to agree for all four combinations.
+		write32((SRQSetToOut == invertIECOutputs) ? ARM_GPIO_GPSET0 : ARM_GPIO_GPCLR0,
+			1u << PIGPIO_OUT_SRQ);
 	}
 
 

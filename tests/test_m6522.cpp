@@ -33,13 +33,32 @@ void RunViaTests()
 	via.Write(11, 0x0c); // shift in under external clock
 	via.Write(10, 0);
 	unsigned char byte = 0xa5;
+	// A 6522 shifts in on the RISING edge of CB1, and a CIA sender changes its
+	// data while the clock is low - so present the bit first, then clock it.
+	// This loop used to drive the falling edge, because the emulated VIA
+	// sampled there; that was the bug, not the test's timing.
+	via.InputCB1Level(false); via.Execute();
 	for (int bit = 7; bit >= 0; --bit)
 	{
-		via.InputCB1Level(true); via.Execute();
 		via.InputCB2Level((byte & (1 << bit)) != 0);
 		via.InputCB2Level((byte & (1 << bit)) != 0); // same level is harmless
+		via.InputCB1Level(true); via.Execute();
 		via.InputCB1Level(false); via.Execute();
 	}
 	CHECK(via.Read(13) & 4);
 	CHECK_EQ(via.Read(10), byte);
+
+	TEST_CASE("sampling the falling edge would now get the previous bit");
+	// Guards the fix above: drive it the old way and the byte comes out wrong.
+	via.Reset();
+	via.Write(11, 0x0c);
+	via.Write(10, 0);
+	via.InputCB1Level(false); via.Execute();
+	for (int bit = 7; bit >= 0; --bit)
+	{
+		via.InputCB1Level(true); via.Execute();
+		via.InputCB2Level((byte & (1 << bit)) != 0);
+		via.InputCB1Level(false); via.Execute();
+	}
+	CHECK(via.Read(10) != byte);
 }

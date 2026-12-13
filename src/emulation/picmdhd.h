@@ -147,6 +147,16 @@ public:
 
 	unsigned fastSerialDirection;
 
+	// Fast serial output (see Update): the byte being sent, which bit of it
+	// is on DATA, and the cycles until the next one goes there.
+	u8 txByte;
+	u8 txBit;
+	u8 txDelay;
+	bool txArmed;			// SR written since the buffer turned to output
+	bool txLastClock;		// shift clock (CB1) on the previous cycle
+	bool txClockStarted;	// this byte's first falling edge has gone by
+	void ResetFastSerialOut();
+
 	// SCSI glue state (mirrors cmdhd_context_t in VICE)
 	u8 LEDs;			// U20 latch
 	u8 i8255a_i[3];		// PPI input lines
