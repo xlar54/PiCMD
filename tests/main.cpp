@@ -6,6 +6,7 @@ void RunScsiPhysicalReadTests();
 void RunViaTests();
 void RunIecTests();
 void RunOptionsTests();
+void RunRtcTests();
 void RunStartupImageTests();
 void RunLoopTimingTests();
 
@@ -15,6 +16,7 @@ int main()
 	RunLoopTimingTests();
 	RunIecTests();
 	RunOptionsTests();
+	RunRtcTests();
 	RunStartupImageTests();
 	RunScsiCacheTests();
 	RunScsiPhysicalReadTests();

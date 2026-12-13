@@ -52,6 +52,23 @@ public:
 	// longer than its 71.6 minute wrap is indistinguishable from a short one.
 	void Tick();
 
+	// The calendar as it stands, brought up to date first. Used for the FAT
+	// timestamp on files the Pi writes, and for saving the clock across a
+	// power cycle - the Pi has no battery backed RTC, so without that it
+	// restarts at the default date every time.
+	void GetDateTime(u8& s, u8& m, u8& h, u8& d, u8& mo, u8& y, u8& wd);
+
+	// Restore a saved calendar. Anything out of range is rejected rather than
+	// clamped, so a truncated or hand edited file leaves the clock at its
+	// default instead of starting it somewhere the register decoder then has
+	// to cope with. Returns false if nothing was changed.
+	bool SetDateTime(u8 s, u8 m, u8 h, u8 d, u8 mo, u8 y, u8 wd);
+
+	// True once the guest has written a clock register - the user setting the
+	// time with T-W, which is the one moment worth persisting. Cleared by
+	// reading it.
+	bool TakeTimeWasSet() { bool v = timeWasSet; timeWasSet = false; return v; }
+
 private:
 	void IncrementSecond();
 
@@ -61,6 +78,7 @@ private:
 	u8 weekday;					// 0-6
 	bool hour24;				// reg F bit 2: 24 hour mode
 	bool stop;					// hold/stop bit
+	bool timeWasSet;			// guest has written the clock since this was last read
 	u8 ctrl[3];					// control registers D, E, F
 
 	u32 lastMicros;				// BCM system timer value at last Tick
