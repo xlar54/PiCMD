@@ -71,6 +71,25 @@ CMDHDAtnOutGPIO = 24
 // Optional report in FatFS current directory after eject (default off).
 //CMDHDEjectLog = 0
 
+// Timing, for the turbo transfer routines GEOS and Wheels upload into the
+// drive. Both are off by default; leave them off unless you are chasing
+// corrupted bytes during a GEOS/Wheels transfer.
+//
+// The drive's two 2MHz cycles normally run back to back and the loop then
+// idles, so every bus access lands on a whole-microsecond grid - up to half a
+// microsecond from where a real drive would make it. The uploaded turbos clock
+// two bits per access of port B on fixed cycle counts, so that offset moves
+// where the computer finds each symbol. This waits for the half microsecond
+// before the second cycle instead.
+//CMDHDHalfCycle = 1
+
+// A loop that overruns its microsecond (USB keyboard, buttons, idle flush,
+// interrupts) used to lose that time for good, so every later access in the
+// same byte arrived late and the computer read the symbol before it. This
+// catches short overruns up straight away, and keeps housekeeping out of the
+// way while the drive is running uploaded code.
+//CMDHDTimingFix = 1
+
 // Front panel buttons. The real CMD HD has four: SWAP 8, SWAP 9,
 // WRITE PROTECT and RESET. Button 5 exits emulation (not a CMD HD function).
 // Set any to 0 to disable it.
